@@ -50,7 +50,8 @@ convention: `docs/plans/README.md`.
   trail. See README.md for the decision table (record type vs
   question answered vs lifetime).
 
-## Issue tracker filing (policy only; syntax lives in README.md)
+## Issue tracker filing (policy only; syntax lives in README.md;
+## the importable agent-rules pack for other repos lives in AGENTS-SNIPPET.md)
 
 - File deferred or observed work as tracker issues via
   `todo.py add '<title>' -d '<details>'` - including meta-tasks about the

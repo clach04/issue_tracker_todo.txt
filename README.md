@@ -6,6 +6,14 @@ Designed for developers who want a fast, grep-friendly, dependency-free tracker 
 
 ---
 
+## Importing the tracker + agent rules into another project
+
+`AGENTS-SNIPPET.md` (repo root) is a copy/paste pack for other
+repositories: an `AGENTS.md` block with the tracker workflow rules
+agents should follow, reasons inline. See its header for usage.
+
+---
+
 ## Features
 
   - **Standard Library Only**: Written in pure Python, compatible with both **Python 2 (2.7+)** and **Python 3**. No external dependencies required!
