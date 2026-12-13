@@ -27,10 +27,12 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
   including meta-tasks about the project itself (docs, process), not
   only code bugs. Unrecorded work is lost work.
   Command: todo.py add 'title' -d 'details'
-- Always pass -d. The body must contain enough for a stranger to act:
-  what/why, repro or spawn source, references to plans/ADRs/issues.
-  A title-only issue carries no context, and the investigation gets
-  repeated from scratch later.
+- Always pass -d so the issue needs no context to act on: what/why,
+  repro or spawn source, references to plans/ADRs/issues. The one
+  exception: a self-contained one-liner ("typo in README line 12",
+  "rename this flag") whose title IS the body - file it title-only
+  and close it bare; a body that just repeats the title adds nothing.
+  If in doubt, write the body.
 - Before filing, list and scan for the title: todo.py list. Overlapping
   sessions file duplicates hours apart, and each duplicate repeats the
   investigation. On a suspected overlap, say "this overlaps issue X"
@@ -51,14 +53,17 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
   decided (fixed / not-a-bug / deferred / duplicate), the evidence,
   and any issue spawned by the investigation. A bare close loses the
   audit trail.
-- Track progress in stages. After each stage, log a "Progress (<date>):"
+- Track progress in stages. After each stage, log a "Progress (<date> <HH:MM>):"
   entry listing what was done, what was found (including real bugs),
-  what remains, and test counts. Log it as a comment first
+  what remains, and test counts. Date plus time (or an evidence ref:
+  test command and result, commit hash, file:line) - a bare date does
+  not order two same-day entries. Log it as a comment first
   (todo.py comment hash:<hex> 'Progress (<date>): ...' - one
   timestamped file under comments/, greppable and append-only);
   appending to .issues/<hash>/issue.md is also valid if a project
   prefers it. Never close silently mid-work: the Progress entry says
-  what remains.
+  what remains. Quote the timestamp of the comment file the tool
+  prints (comments/YYYYMMDD_HHMMSS.md) rather than guessing.
 - Record recommendations on the issue, not just in chat: design
   choices, trade-offs, effort estimates, "defer this" advice are lost
   otherwise. Log a "Recommendations (<date>):" entry - comment first
