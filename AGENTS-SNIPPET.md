@@ -44,23 +44,37 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
 - Close what you finish. Fixing a tracked issue is not enough: the
   issue must be closed too, or it lingers open forever.
   Command: todo.py close hash:<hex>
-- Close with reasoning. Before closing, append a "Closed <date>:
-  <reasoning>" section to .issues/<hash>/issue.md (original content
-  first, reasoning after a blank line): what was decided (fixed /
-  not-a-bug / deferred / duplicate), the evidence, and any issue
-  spawned by the investigation. A bare close loses the audit trail.
-- Track progress in stages. When working an issue across sessions or
-  in stages, append a "Progress (<date>):" section (issue.md, or a
-  comment file under comments/): what was done, what was found,
-  what remains, test counts. Never close silently mid-work.
+- Close with reasoning. Before closing, log a "Closed <date>:
+  <reasoning>" entry (comment first, or appending to
+  .issues/<hash>/issue.md if a project prefers it; original content
+  stays untouched, reasoning goes after a blank line): what was
+  decided (fixed / not-a-bug / deferred / duplicate), the evidence,
+  and any issue spawned by the investigation. A bare close loses the
+  audit trail.
+- Track progress in stages. After each stage, log a "Progress (<date>):"
+  entry listing what was done, what was found (including real bugs),
+  what remains, and test counts. Log it as a comment first
+  (todo.py comment hash:<hex> 'Progress (<date>): ...' - one
+  timestamped file under comments/, greppable and append-only);
+  appending to .issues/<hash>/issue.md is also valid if a project
+  prefers it. Never close silently mid-work: the Progress entry says
+  what remains.
 - Record recommendations on the issue, not just in chat: design
   choices, trade-offs, effort estimates, "defer this" advice are lost
-  otherwise. Use a "Recommendations (<date>):" section. Attribute each
-  to its author (agent name/model and date). Blank lines between
+  otherwise. Log a "Recommendations (<date>):" entry - comment first
+  (todo.py comment hash:<hex> 'Recommendations (<date>): ...'), or
+  issue.md if a project prefers it. Attribute each recommendation to
+  its author (agent name/model and date). Blank lines between
   entries; prefer short lines over long paragraphs.
+- Link related issues explicitly by hash:<hex>. When one issue spawns
+  another, add the link in both directions once both exist: in
+  issue.md and in the closing comment. A one-line "Spawned: hash:<hex>"
+  / "Parent: hash:<hex>" is enough.
 - Comments: todo.py comment hash:<hex> 'text' (or '-' to read the body
-  from stdin). Appended sections in issue.md are the issue's record;
-  comments under .issues/<hash>/comments/ are the chronological log.
+  from stdin). Comments under .issues/<hash>/comments/ are the
+  chronological log; appended sections in issue.md are the issue's
+  record. For log-shaped entries (Progress / Recommendations / Closed),
+  comment first.
 - Fenced blocks and checklists can be bulk-imported from a markdown
   plan: md2todo.py file.md (--dry-run previews; default imports
   top-level items only).
