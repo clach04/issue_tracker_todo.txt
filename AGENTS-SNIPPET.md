@@ -27,6 +27,11 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
   including meta-tasks about the project itself (docs, process), not
   only code bugs. Unrecorded work is lost work.
   Command: todo.py add 'title' -d 'details'
+- File work, not steps. One issue per outcome someone might act on or
+  search for later ("web UI tests fail under CRLF checkouts"), not per
+  step of getting there. A fix you complete and verify in the same
+  session needs no issue; the commit message is its record. If you
+  would close it within the hour, it was a task, not an issue.
 - Always pass -d so the issue needs no context to act on: what/why,
   repro or spawn source, references to plans/ADRs/issues. The one
   exception: a self-contained one-liner ("typo in README line 12",
@@ -53,17 +58,18 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
   decided (fixed / not-a-bug / deferred / duplicate), the evidence,
   and any issue spawned by the investigation. A bare close loses the
   audit trail.
-- Track progress in stages. After each stage, log a "Progress (<date> <HH:MM>):"
-  entry listing what was done, what was found (including real bugs),
-  what remains, and test counts. Date plus time (or an evidence ref:
-  test command and result, commit hash, file:line) - a bare date does
-  not order two same-day entries. Log it as a comment first
-  (todo.py comment hash:<hex> 'Progress (<date>): ...' - one
-  timestamped file under comments/, greppable and append-only);
-  appending to .issues/<hash>/issue.md is also valid if a project
-  prefers it. Never close silently mid-work: the Progress entry says
-  what remains. Quote the timestamp of the comment file the tool
-  prints (comments/YYYYMMDD_HHMMSS.md) rather than guessing.
+- Track progress in stages. After each stage, log a
+  "Progress (<date> <HH:MM>):" entry - what was done, what was found
+  (including real bugs), what remains, and test counts. Heading needs
+  date plus time (or an evidence ref: test command and result, commit
+  hash, file:line); a bare date does not order two same-day entries.
+  Log it as a comment first (todo.py comment hash:<hex>
+  'Progress (<date> <HH:MM>): ...' - one timestamped file under
+  comments/, greppable and append-only); appending to
+  .issues/<hash>/issue.md is also valid if a project prefers it.
+  Quote the timestamp of the comment file the tool prints
+  (comments/YYYYMMDD_HHMMSS.md) rather than guessing. Never close
+  silently mid-work: the Progress entry says what remains.
 - Record recommendations on the issue, not just in chat: design
   choices, trade-offs, effort estimates, "defer this" advice are lost
   otherwise. Log a "Recommendations (<date>):" entry - comment first
