@@ -55,10 +55,17 @@ convention: `docs/plans/README.md`.
 
 - File deferred or observed work as tracker issues via
   `todo.py add '<title>' -d '<details>'` - including meta-tasks about the
-  project itself (docs, process), not only code bugs.
-- Always pass `-d`: never leave a stub issue.md. The body must contain
-  enough for a stranger to act on it (what/why, repro or spawn source,
-  references to plan/ADR/issue hashes).
+  project itself (docs, process), not only code bugs. File work,
+  not steps: one issue per outcome someone might act on or search for
+  later; a fix completed and verified in the same session needs no
+  issue (the commit message is its record).
+- Always pass `-d` so the issue needs no context to act on (what/why,
+  repro or spawn source, references to plan/ADR/issue hashes); never
+  leave a stub issue.md. The one exception: a self-contained
+  one-liner ("typo in README line 12", "rename this flag") whose
+  title IS the body - file it title-only and close it bare; a body
+  that just repeats the title adds nothing. If in doubt, write the
+  body.
 - Tag issues with `--project` and `--context` where applicable.
 - Resolve issues by identifier per docs/adr/0002; prefer the explicit
   `hash:<hex>` form in scripts and docs.
@@ -66,10 +73,13 @@ convention: `docs/plans/README.md`.
   issue must be closed too (`todo.py close hash:<hex>`), or it
   lingers open in todo.txt forever.
 - Track progress in issue.md. When working an issue in stages
-  (e.g. "knock off the cheap ones"), append a `Progress (<date>):`
+  (e.g. "knock off the cheap ones"), append a `Progress (<date> <HH:MM>):`
   section to `.issues/<hash>/issue.md` after each stage: what was
   done, what was found (including real bugs), what remains, and test
-  counts. Never close an issue silently mid-work.
+  counts. Heading needs date plus time, or an evidence reference
+  (test command and result, commit hash, file:line) - a bare date
+  does not order two same-day entries. Never close an issue silently
+  mid-work.
 - Record recommendations and ideas in issue.md. Recommendations made
   during a session (design choices, trade-offs, effort estimates,
   "defer this" advice) belong in the issue's issue.md, not just in
