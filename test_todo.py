@@ -2171,5 +2171,202 @@ class TestStoreLocation(unittest.TestCase):
         return out, err
 
 
+# ----------------------------------------------------------------------
+# Encoding (ADR-0019): canonical UTF-8 everywhere + tolerant \xNN mode
+#
+# Regression for the cp1252 poisoning bug: on Windows (cp1252 locale)
+# an em-dash in an `add` title was written as the single byte 0x97 by
+# the bare-open path, and the NEXT add (any title) crashed decoding
+# todo.txt as strict UTF-8 inside _all_hash_tokens. A non-cp1252 char
+# (U+2603) crashed the whole-file text rewrite mid-write, leaving
+# todo.txt truncated to 0 bytes. These tests pin UTF-8 bytes
+# explicitly so they exercise the same paths on every locale.
+# ----------------------------------------------------------------------
+
+class TestEncoding(unittest.TestCase):
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.old_cwd = os.getcwd()
+        os.chdir(self.test_dir)
+        self._old_out, self._old_err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
+        self._old_env = os.environ.get(todo.TOLERANT_ENV)
+        os.environ.pop(todo.TOLERANT_ENV, None)
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop(todo.TOLERANT_ENV, None)
+        else:
+            os.environ[todo.TOLERANT_ENV] = self._old_env
+        sys.stdout, sys.stderr = self._old_out, self._old_err
+        os.chdir(self.old_cwd)
+        shutil.rmtree(self.test_dir)
+
+    def _write_bytes(self, path, data):
+        with open(path, 'wb') as f:
+            f.write(data)
+
+    def _read_bytes(self, path):
+        with open(path, 'rb') as f:
+            return f.read()
+
+    def _seed_legacy(self):
+        # cp1252 em-dash byte 0x97 in the title, CRLF line endings:
+        # the exact poisoned shape from the bug report.
+        self._write_bytes(todo.TODO_FILE,
+                          b'2026-01-01 legacy em\x97dash title hash:92f0a301\r\n')
+        self._write_bytes(todo.DONE_FILE, b'')
+
+    def test_add_nonnascii_title_then_ascii_add(self):
+        # The reported crash: em-dash + snowman title, then a plain
+        # ASCII add must succeed (the old code died in
+        # _all_hash_tokens decoding the poisoned first line).
+        h1 = self._add_title(u'site-3 em\u2014dash \u2603 title',
+                             description=u'body \u2603 \xe9')
+        self.assertIsNotNone(h1)
+        raw = self._read_bytes(todo.TODO_FILE)
+        # Stored as canonical UTF-8, never single-byte cp1252.
+        self.assertIn(b'em\xe2\x80\x94dash', raw)
+        self.assertIn(b'\xe2\x98\x83', raw)
+        self.assertNotIn(b'em\x97dash', raw)
+        h2 = self._add_title('site-4 plain ascii')
+        self.assertIsNotNone(h2)
+        self.assertNotEqual(h1, h2)
+        # Description round-trips as UTF-8 too.
+        body = self._read_bytes(os.path.join(todo.ISSUES_DIR, h1, 'issue.md'))
+        self.assertEqual(body.decode('utf-8'), u'body \u2603 \xe9')
+
+    def test_add_nonnascii_does_not_truncate_index(self):
+        # The data-loss shape: snowman title + existing ASCII lines.
+        # The old whole-file text rewrite crashed mid-write and left
+        # todo.txt at 0 bytes; the encode-first write must not.
+        self._add_title('ascii first')
+        before = self._read_bytes(todo.TODO_FILE)
+        self._add_title(u'snowman \u2603 second')
+        after = self._read_bytes(todo.TODO_FILE)
+        self.assertTrue(after.startswith(before),
+                        'index prefix changed: {!r} -> {!r}'.format(before, after))
+        self.assertIn(b'\xe2\x98\x83', after)
+
+    def test_list_show_nonnascii(self):
+        h = self._add_title(u'title \u2603 \u2014 x', description=u'desc \u2603')
+        # list must not raise (cp1252 stdout would crash the old code
+        # on the snowman); show must render description + comment.
+        todo.cmd_list(_ns(closed=False, priority_filter=None,
+                          sort=None, reverse=False))
+        todo.cmd_comment(_ns(identifier='hash:' + h,
+                             text=u'comment \u2603 \u2014'))
+        out = self._capture(lambda: todo.cmd_list(
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+        self.assertIn(u'title \u2603', out)
+        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:' + h)))
+        self.assertIn(u'desc \u2603', shown)
+        self.assertIn(u'comment \u2603', shown)
+
+    def test_strict_read_fails_loudly_on_legacy_cp1252(self):
+        self._seed_legacy()
+        err = self._capture_err(lambda: todo.cmd_list(
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+        self.assertIn('not valid UTF-8', err)
+        self.assertIn('byte 0x97', err)
+        self.assertIn('offset 20', err)
+        self.assertIn('TODO_TOLERANT_UTF8=1', err)
+
+    def test_strict_add_leaves_legacy_file_untouched(self):
+        self._seed_legacy()
+        before = self._read_bytes(todo.TODO_FILE)
+        err = self._capture_err(lambda: todo.cmd_add(
+            _ns(title='ascii next', description=None, priority=None,
+                project=None, context=None)))
+        self.assertIn('not valid UTF-8', err)
+        self.assertEqual(self._read_bytes(todo.TODO_FILE), before)
+
+    def test_tolerant_read_escapes_and_roundtrips(self):
+        self._seed_legacy()
+        os.environ[todo.TOLERANT_ENV] = '1'
+        out = self._capture(lambda: todo.cmd_list(
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+        # Undecodable byte shows as the literal escape, visibly.
+        self.assertIn(u'em\\x97dash', out)
+        # A tolerant add rewrites the Index byte-identically (legacy
+        # byte and CRLF preserved), appending the new line.
+        self._add_title('ascii next')
+        raw = self._read_bytes(todo.TODO_FILE)
+        self.assertTrue(raw.startswith(b'2026-01-01 legacy em\x97dash title hash:92f0a301\r\n'),
+                        'legacy prefix mangled: {!r}'.format(raw))
+        self.assertIn(b'ascii next', raw)
+
+    def test_tolerant_decode_encode_roundtrip(self):
+        for raw in (b'em\x97dash', b'a\xe2\x98\x83b', b'bad \xff\xfe end',
+                    b'plain ascii', b'\xc3\xa9'):
+            self.assertEqual(
+                todo._tolerant_encode(todo._tolerant_decode(raw)), raw,
+                'round-trip failed for {!r}'.format(raw))
+        self.assertEqual(todo._tolerant_decode(b'em\x97dash'), u'em\\x97dash')
+        # Valid UTF-8 passes through decode unchanged.
+        self.assertEqual(todo._tolerant_decode(b'\xe2\x98\x83'), u'\u2603')
+
+    def test_display_read_never_crashes(self):
+        # show's description/comment reads are display-only: arbitrary
+        # bytes (stdin comment bodies) must render, escaped, not raise.
+        self._write_bytes(os.path.join('.issues', 'abcd1234', 'issue.md')
+                          if os.path.exists('.issues') else 'issue.md', b'x')
+        os.makedirs(os.path.join(todo.ISSUES_DIR, 'abcd1234', 'comments'))
+        self._write_bytes(os.path.join(todo.ISSUES_DIR, 'abcd1234', 'issue.md'),
+                          b'desc \xff bytes')
+        self._write_bytes(os.path.join(todo.ISSUES_DIR, 'abcd1234',
+                                       'comments', '20260101_000000.md'),
+                          b'comment \x97 bytes')
+        self._write_bytes(todo.TODO_FILE,
+                          b'2026-01-01 plain title hash:abcd1234\n')
+        self._write_bytes(todo.DONE_FILE, b'')
+        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:abcd1234')))
+        self.assertIn(u'desc \\xff bytes', shown)
+        self.assertIn(u'comment \\x97 bytes', shown)
+
+    # -- capture helpers (mirror TestLocalIssueTracker patterns) -------
+
+    def _add_title(self, title, description=None):
+        old_out = sys.stdout
+        sys.stdout = _capture_stdout()
+        try:
+            todo.cmd_add(_ns(title=title, description=description,
+                             priority=None, project=None, context=None))
+        finally:
+            sys.stdout = old_out
+        text = self._read_bytes(todo.TODO_FILE).decode('utf-8', 'replace')
+        for part in text.strip().splitlines()[-1].split():
+            if part.startswith('hash:'):
+                return part.split(':')[1]
+        return None
+
+    def _capture(self, fn):
+        old_out = sys.stdout
+        sys.stdout = _capture_stdout()
+        try:
+            fn()
+        finally:
+            out = sys.stdout.getvalue()
+            sys.stdout = old_out
+        return out
+
+    def _capture_err(self, fn):
+        old_err = sys.stderr
+        sys.stderr = _capture_stderr()
+        try:
+            try:
+                fn()
+            except SystemExit as e:
+                code = e.code
+            else:
+                code = None
+            err = sys.stderr.getvalue()
+        finally:
+            sys.stderr = old_err
+        self.assertEqual(code, 1, 'expected exit 1, got {!r} (stderr: {!r})'.format(code, err))
+        return err
+
+
 if __name__ == '__main__':
     unittest.main()

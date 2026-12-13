@@ -18,6 +18,293 @@ import io
 
 IS_PY3 = sys.version_info >= (3,)
 
+# ---------------------------------------------------------------------------
+# Text encoding (canonical UTF-8, ADR-0019)
+#
+# Every text file the tracker reads or writes is UTF-8, pinned explicitly
+# with io.open(encoding='utf-8', newline=''). The locale encoding is
+# never trusted: on Windows py2/py3 default to cp1252, which wrote
+# single-byte cp1252 titles into todo.txt that the strict UTF-8 hash
+# scan then crashed on (and could truncate the Index mid-rewrite).
+# newline='' keeps CRLF/LF bytes verbatim (CRLF worktrees stay CRLF);
+# text-mode translation is suppressed in both directions.
+#
+# stdout/stderr are reconfigured to UTF-8 + backslashreplace (py3
+# TextIOWrapper.reconfigure) so genuine non-locale characters print as
+# \uXXXX escapes instead of crashing a cp1252 console/pipe. py2 has no
+# reconfigure; _print_encoded wraps the streams with a UTF-8 writer.
+# Tests swap sys.stdout/stderr with StringIO buffers (no reconfigure,
+# no encoding attr): those are detected and left untouched.
+#
+# Reads are strict UTF-8 by default. TODO_TOLERANT_UTF8=1 opts into a
+# tolerant read: undecodable bytes become literal \xNN escapes in the
+# text (see _tolerant_decode), so a legacy cp1252 file keeps working
+# byte-identically instead of crashing. Tolerant is opt-in only:
+# silently mixing encodings would corrupt titles and hashes.
+# ---------------------------------------------------------------------------
+
+ENCODING = 'utf-8'
+TOLERANT_ENV = 'TODO_TOLERANT_UTF8'
+
+def _tolerant():
+    return bool(os.environ.get(TOLERANT_ENV))
+
+# Tolerant-mode escape: an undecodable byte becomes the 4 ASCII chars
+# \xNN (backslash, x, two hex digits). _ESCAPES renders one byte.
+_ESCAPES = ['\\x%02x' % i for i in range(256)]
+
+def _byte_at(data, index):
+    """Integer value of data[index] on py2 and py3.
+
+    py3 bytes[i] is an int; py2 str[i] is a 1-char str. ord() works on
+    the latter only, so branch on the interpreter instead of assuming.
+    """
+    if IS_PY3:
+        return data[index]
+    return ord(data[index])
+
+def _tolerant_decode(data):
+    """Decode UTF-8 bytes, escaping each undecodable byte as \\xNN.
+
+    Used only by the opt-in tolerant reader. Valid UTF-8 passes through
+    unchanged; invalid bytes (a legacy cp1252 em-dash is byte 0x97 ->
+    the literal text \\x97) are preserved visibly and round-trip back to
+    the identical bytes via _tolerant_encode. Deterministic and safe on
+    py2, where neither surrogateescape nor backslashreplace decode
+    handlers exist (verified 2026-12-12). The escape text is plain
+    ASCII, so it displays and hashes identically on every locale.
+    """
+    try:
+        return data.decode(ENCODING)
+    except UnicodeDecodeError:
+        pass
+    # Byte-wise fallback: decode maximal valid runs, escape bad bytes.
+    # e.start/e.end/reason exist on py2 and py3 UnicodeDecodeError.
+    out = []
+    rest = data
+    while rest:
+        try:
+            out.append(rest.decode(ENCODING))
+            break
+        except UnicodeDecodeError as e:
+            if e.start:
+                out.append(rest[:e.start].decode(ENCODING))
+            out.append(_ESCAPES[_byte_at(rest, e.start)])
+            rest = rest[e.start + 1:]
+    return ''.join(out)
+
+def _tolerant_encode(text):
+    """Inverse of _tolerant_decode: \\xNN escapes become single bytes.
+
+    Exact inverse, by construction: encode the text to UTF-8 first,
+    then unescape every literal \\xNN sequence in the BYTES back to the
+    single byte it came from. (Escaping happened on decode, before any
+    encode, so the escape text is plain ASCII in the encoded bytes.)
+    Byte-identical round-trip: decode(encode(x)) == x for every x that
+    came from _tolerant_decode, and plain UTF-8 text without \\xNN
+    sequences is unchanged.
+    """
+    data = text.encode(ENCODING)
+    if b'\\x' not in data:
+        return data
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        if data[i:i + 1] == b'\\' and i + 3 < n and data[i + 1:i + 2] == b'x':
+            try:
+                out.append(int(data[i + 2:i + 4], 16))
+                i += 4
+                continue
+            except ValueError:
+                pass
+        out.append(data[i])
+        i += 1
+    return bytes(out)
+
+def _read_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+def _decode_error_context(path, data, exc):
+    """Actionable message for a strict-UTF8 decode failure.
+
+    Names the file, the byte offset (line/column derived from it), the
+    offending byte and the codec reason, plus how to recover: fix the
+    bytes, or re-run with TODO_TOLERANT_UTF8=1 (\\xNN escapes preserve
+    undecodable bytes losslessly). exc.start/e.reason work py2+py3.
+    """
+    start = exc.start
+    before = data[:start]
+    line_no = before.count(b'\n') + 1
+    nl = before.rfind(b'\n')
+    col = (start - nl) if nl >= 0 else start + 1
+    bad = ''
+    if 0 <= start < len(data):
+        # _byte_at: py2 bytes[i] is a 1-char str, py3 an int.
+        bad = ' 0x%02x' % _byte_at(data, start)
+    return ("{} is not valid UTF-8: byte{} at offset {} (line {}, column {}): "
+            "{}; fix the byte(s) or re-run with {}=1 to read undecodable "
+            "bytes as \\xNN escapes"
+            .format(path, bad, start, line_no, col, exc.reason, TOLERANT_ENV))
+
+def _open_read_text(path):
+    """Open a text file for reading as UTF-8 (newline='' verbatim).
+
+    Strict by default: an invalid-UTF8 file raises UnicodeDecodeError on
+    READ (not on open), so callers must read the content inside the
+    with-block and let read_stdin-style helpers wrap the error. For
+    tolerant mode the whole file is read as bytes and decoded by
+    _tolerant_decode, then served from a StringIO: byte-identical
+    round-trip on rewrite, no error handler involved.
+    """
+    if _tolerant():
+        raw = _read_bytes(path)
+        return io.StringIO(_tolerant_decode(raw))
+    return io.open(path, 'r', encoding=ENCODING, newline='')
+
+def _open_write_text(path):
+    """Open a text file for writing as UTF-8, newline='' verbatim.
+
+    In tolerant mode, text containing \\xNN escapes must be written as
+    those bytes: the returned handle is a small shim (see
+    _TolerantWriter) so callers keep using .write(str). Strict mode is
+    plain io.open utf-8: a non-encodable char raises UnicodeEncodeError
+    BEFORE any bytes are flushed by the buffered writer where possible;
+    callers that rewrite the whole Index (append/close) encode the full
+    new content to bytes first (see _write_text_bytes) so a failure
+    cannot truncate the file.
+    """
+    if _tolerant():
+        return _TolerantWriter(path)
+    return io.open(path, 'w', encoding=ENCODING, newline='')
+
+class _TolerantWriter(object):
+    """Write str with \\xNN escapes decoded back to raw bytes.
+
+    Binary handle under the hood (py2/py3 bytes), utf-8 encoded chunks
+    with _tolerant_encode between them. Context-manager protocol so the
+    with-statement usage matches io.open exactly.
+    """
+
+    def __init__(self, path):
+        self._raw = open(path, 'wb')
+
+    def write(self, text):
+        if isinstance(text, type(u'')):
+            data = _tolerant_encode(text)
+        else:
+            data = text
+        return self._raw.write(data)
+
+    def close(self):
+        return self._raw.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+        return False
+
+def _write_text_bytes(path, text):
+    """Write text as UTF-8 bytes in one shot (encode BEFORE opening).
+
+    The encode happens before the file is touched, so an encoding
+    failure leaves the previous file byte-identical instead of
+    truncating it mid-rewrite (the snowman crash, 2026-12-13 notes).
+    """
+    data = _tolerant_encode(text) if _tolerant() else text.encode(ENCODING)
+    with open(path, 'wb') as f:
+        f.write(data)
+
+def _read_text_strict(path):
+    """Read a whole file as UTF-8 text; strict errors become _fail()."""
+    raw = _read_bytes(path)
+    if _tolerant():
+        return _tolerant_decode(raw)
+    try:
+        return raw.decode(ENCODING)
+    except UnicodeDecodeError as e:
+        _fail(_decode_error_context(path, raw, e))
+
+def _read_text_display(path):
+    """Read a display-only text file losslessly (show / web UI).
+
+    issue.md and comment files are READ for display only here, and
+    comments are byte-faithful by design (stdin dash-marker bodies may
+    hold arbitrary bytes). Decode via _tolerant_decode ALWAYS: valid
+    UTF-8 passes through unchanged, undecodable bytes show as literal
+    \\xNN escapes instead of crashing or blanking the page. Display
+    only: this never feeds a write-back path, so no encoding mixing.
+    The Index/Archive paths stay strict (see _read_text_strict).
+    """
+    return _tolerant_decode(_read_bytes(path))
+
+def _read_text_lines(path):
+    """Read a file as a list of lines, EOLs KEPT (newline='' semantics).
+
+    Torn only on '\\n' (never on '\\r' alone), matching _read_raw_lines:
+    a CRLF file yields [..., '...\\r\\n'] and rewrites byte-identically.
+    Strict decode failures fail via _fail with file/offset context
+    unless tolerant mode is on.
+    """
+    text = _read_text_strict(path)
+    if not text:
+        return []
+    parts = text.split('\n')
+    lines = ["{}\n".format(p) for p in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+def _write_lines_bytes(path, lines):
+    _write_text_bytes(path, ''.join(lines))
+
+# stdout/stderr must never crash on a genuine character the console
+# cannot encode. py3: reconfigure to UTF-8 + backslashreplace (escapes
+# print as \uXXXX, the bytes are valid UTF-8 for pipes/files). py2: wrap
+# with codecs.getwriter('utf-8') at the print sites. Test StringIO
+# buffers have no reconfigure and are left alone (asserted, not assumed).
+def _ensure_stream_utf8(stream):
+    if IS_PY3 and hasattr(stream, 'reconfigure'):
+        try:
+            stream.reconfigure(encoding=ENCODING, errors='backslashreplace')
+        except (ValueError, AttributeError):
+            pass
+
+def _print_encoded(msg, stream=None):
+    """Print one line, tolerant of non-locale characters on py2.
+
+    py3: plain print to `stream` (default sys.stdout, looked up at call
+    time so test swaps are honored; real streams were reconfigured to
+    UTF-8 + backslashreplace at import, StringIO buffers accept str).
+    py2: the default streams encode cp1252 and crash on e.g. \\u2603;
+    route through a UTF-8 writer bound to the CURRENT stream each call
+    (test writer-buffers accept the UTF-8 bytes and decode on read).
+    Asserts the stream shape instead of assuming it.
+    """
+    if stream is None:
+        stream = sys.stdout
+    if IS_PY3:
+        print(msg, file=stream)
+        return
+    assert hasattr(stream, 'write'), (
+        "expected py2 stream with .write, got {}".format(type(stream)))
+    import codecs
+    codecs.getwriter(ENCODING)(stream).write(msg + "\n")
+
+# Reconfigure the real console/pipe streams NOW (import time, before any
+# command runs): CP1252 stdout with strict errors crashes printing a
+# genuine non-cp1252 character; UTF-8 + backslashreplace escapes such
+# characters as \uXXXX instead. stderr was already backslashreplace on
+# py3/Windows; pinning both keeps them consistent. Test StringIO
+# buffers have no reconfigure and are detected/skipped inside
+# _ensure_stream_utf8; library importers who swap streams later keep
+# working because _print_encoded looks sys.stdout/stderr up per call.
+_ensure_stream_utf8(sys.stdout)
+_ensure_stream_utf8(sys.stderr)
+
 def read_stdin_bytes():
     # Byte-faithful stdin read (comment dash-marker plan; same idiom as
     # ptcipher.py): py3 exposes raw bytes via sys.stdin.buffer; py2's
@@ -126,10 +413,42 @@ def ensure_environment():
         os.makedirs(ISSUES_DIR)
     for filepath in [TODO_FILE, DONE_FILE]:
         if not os.path.exists(filepath):
-            with open(filepath, 'w') as f:
+            # Empty file: no text written, encoding irrelevant; bytes
+            # mode keeps this py2/py3 identical.
+            with open(filepath, 'wb') as f:
                 pass
 
+def _to_text(value):
+    """Coerce an argv/env string to unicode text (py2 argv fix, ADR-0019).
+
+    py3 argv is already str. py2 on Windows delivers sys.argv as
+    cp1252/mbcs BYTES (from the wide-char command line): a UTF-8 argv
+    from a UTF-8 shell arrives mangled ('arg\\x97?\\xe9' for em-dash +
+    snowman + e-acute, verified) and '?' chars are already lost, so
+    decoding blindly as UTF-8 would crash. Order: try UTF-8 (a UTF-8
+    shell under py2), else the filesystem encoding (cp1252 on Windows:
+    the bytes survive as their cp1252 glyphs), else the same \\xNN
+    escape map as tolerant reads, so NO argv value can crash us here.
+    Programmatic callers (tests) pass unicode already: returned as-is.
+    """
+    if isinstance(value, type(u'')):
+        return value
+    assert isinstance(value, bytes), (
+        "expected str/bytes text, got {} (type {})".format(value, type(value).__name__))
+    try:
+        return value.decode(ENCODING)
+    except UnicodeDecodeError:
+        pass
+    fs_enc = sys.getfilesystemencoding() or ENCODING
+    if fs_enc.lower().replace('-', '') not in ('utf8',):
+        try:
+            return value.decode(fs_enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return _tolerant_decode(value)
+
 def generate_hash(title):
+    title = _to_text(title)
     hasher = hashlib.sha256()
     timestamp = datetime.datetime.now().isoformat().encode('utf-8')
     hasher.update(title.encode('utf-8') + timestamp)
@@ -153,10 +472,10 @@ def _trace(args, msg):
     # Trace-level output for major steps; only under --verbose.
     # Fails fast (AttributeError) if args lacks the verbose attribute.
     if args.verbose:
-        print("trace: {}".format(msg))
+        _print_encoded("trace: {}".format(msg), stream=sys.stderr)
 
 def _fail(msg):
-    print("Error: {}".format(msg), file=sys.stderr)
+    _print_encoded("Error: {}".format(msg), stream=sys.stderr)
     sys.exit(1)
 
 # ---------------------------------------------------------------------------
@@ -188,8 +507,15 @@ def _glob_hash_prefix(prefix):
     for filepath in [TODO_FILE, DONE_FILE]:
         if not os.path.exists(filepath):
             continue
-        with open(filepath, 'r') as f:
-            for line in f:
+        with _open_read_text(filepath) as f:
+            # Read INSIDE the with-block: a strict decode error surfaces
+            # here; wrap it with file/offset context (tolerant mode
+            # never raises: undecodable bytes escaped as \xNN).
+            try:
+                lines = f.readlines()
+            except UnicodeDecodeError as e:
+                _fail(_decode_error_context(filepath, _read_bytes(filepath), e))
+            for line in lines:
                 h = _hash_of_line(line.strip())
                 if h and h.startswith(prefix):
                     matches.append((h, line.strip()))
@@ -211,14 +537,13 @@ def _title_from_line(line):
 def _title_matches(token):
     # Case-insensitive substring match against active todo.txt titles only.
     matches = []
-    with open(TODO_FILE, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            title = _title_from_line(line)
-            if token.lower() in title.lower():
-                matches.append({'title': title, 'line': line})
+    for raw in _read_text_lines(TODO_FILE):
+        line = raw.strip()
+        if not line:
+            continue
+        title = _title_from_line(line)
+        if token.lower() in title.lower():
+            matches.append({'title': title, 'line': line})
     return matches
 
 def _hash_of_line(line):
@@ -228,17 +553,17 @@ def _hash_of_line(line):
     return m.group(1)
 
 def _fail_ambiguous(token, hash_matches, title_matches):
-    print("Error: Ambiguous identifier '{}' matches multiple issues:".format(token), file=sys.stderr)
+    _print_encoded("Error: Ambiguous identifier '{}' matches multiple issues:".format(token), stream=sys.stderr)
     if hash_matches:
-        print("  hash matches:", file=sys.stderr)
+        _print_encoded("  hash matches:", stream=sys.stderr)
         for h in hash_matches:
-            print("    - {}".format(h), file=sys.stderr)
+            _print_encoded("    - {}".format(h), stream=sys.stderr)
     if title_matches:
-        print("  title matches:", file=sys.stderr)
+        _print_encoded("  title matches:", stream=sys.stderr)
         for m in title_matches:
             h = _hash_of_line(m['line'])
             suffix = "[hash:{}]".format(h) if h else "[no hash token]"
-            print("    - '{}' {}".format(m['title'], suffix), file=sys.stderr)
+            _print_encoded("    - '{}' {}".format(m['title'], suffix), stream=sys.stderr)
     sys.exit(1)
 
 def _pick_title_match(args, token, matches):
@@ -261,8 +586,7 @@ def _in_range_line(token):
     """
     if not DIGITS_RE.match(token):
         return None
-    with open(TODO_FILE, 'r') as f:
-        lines = f.readlines()
+    lines = _read_text_lines(TODO_FILE)
     n = int(token)
     if n < 1 or n > len(lines):
         return None
@@ -343,8 +667,8 @@ def cmd_add(args):
     # the directory lazily.
     if args.description:
         issue_dir = _ensure_issue_dir(issue_hash)
-        with open(os.path.join(issue_dir, 'issue.md'), 'w') as f:
-            f.write(args.description)
+        with _open_write_text(os.path.join(issue_dir, 'issue.md')) as f:
+            f.write(_to_text(args.description))
     else:
         _trace(args, "add: no description; no issue dir created for {}".format(issue_hash))
 
@@ -389,12 +713,13 @@ def append_index_line(line):
     """
     if not line.endswith('\n'):
         line += '\n'
-    with open(TODO_FILE, 'r') as f:
-        existing = f.read()
+    existing = _read_text_strict(TODO_FILE)
     if existing and not existing.endswith('\n'):
         existing += '\n'
-    with open(TODO_FILE, 'w') as f:
-        f.write(existing + line)
+    # Encode the WHOLE new content before opening the file: an
+    # unencodable char must fail without truncating the Index (the
+    # whole-file text-mode rewrite used to leave it at 0 bytes).
+    _write_text_bytes(TODO_FILE, existing + line)
     return existing.count('\n') + 1
 
 def format_archive_line(index_line, date=None):
@@ -405,8 +730,11 @@ def append_done_line(line):
     """Append one line to the Archive (done.txt)."""
     if not line.endswith('\n'):
         line += '\n'
-    with open(DONE_FILE, 'a') as f:
-        f.write(line)
+    # Bytes append (encoded up front): never rewrite existing Archive
+    # bytes, so an encoding failure cannot corrupt prior lines.
+    data = _tolerant_encode(line) if _tolerant() else line.encode(ENCODING)
+    with open(DONE_FILE, 'ab') as f:
+        f.write(data)
 
 def _archive_body(line):
     # ADR-0004: an archived line is `x <completion-date> <original line>`.
@@ -535,19 +863,18 @@ def cmd_list(args):
         bounds = None
 
     rows = []
-    with open(target_file, 'r') as f:
-        for idx, line in enumerate(f, 1):
-            line = line.strip()
-            if not line:
+    for idx, raw in enumerate(_read_text_lines(target_file), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if args.closed:
+            # Legacy path: today's literal '(X)' substring test
+            # (ADR-0005 decision 15; hash:b8480e3f).
+            if bounds and "({})".format(bounds[0]) not in line:
                 continue
-            if args.closed:
-                # Legacy path: today's literal '(X)' substring test
-                # (ADR-0005 decision 15; hash:b8480e3f).
-                if bounds and "({})".format(bounds[0]) not in line:
-                    continue
-            elif bounds and not _matches_priority_filter(_first_priority_token(line), bounds):
-                continue
-            rows.append((idx, line))
+        elif bounds and not _matches_priority_filter(_first_priority_token(line), bounds):
+            continue
+        rows.append((idx, line))
     rows = _sort_rows(args, rows, args.sort, args.reverse)
 
     print("\n--- {} Issues ({}) ---\n".format(status_label, target_file))
@@ -556,9 +883,9 @@ def cmd_list(args):
     print("")
 
 def find_line_by_hash(filepath, target_hash):
-    with open(filepath, 'r') as f:
-        lines = f.readlines()
-    for line in lines:
+    if not os.path.exists(filepath):
+        return None
+    for line in _read_text_lines(filepath):
         if "hash:{}".format(target_hash) in line:
             return line.strip()
     return None
@@ -583,8 +910,9 @@ def cmd_show(args):
         issue_md_path = os.path.join(issue_dir, 'issue.md')
         if os.path.exists(issue_md_path):
             print("\n--- Description ---")
-            with open(issue_md_path, 'r') as f:
-                print(f.read().strip())
+            # Display-only lossless read (see _read_text_display):
+            # a legacy non-UTF-8 issue.md must not blank the page.
+            print(_read_text_display(issue_md_path).strip())
 
         comments_dir = os.path.join(issue_dir, 'comments')
         comment_files = sorted(glob.glob(os.path.join(comments_dir, '*.md')))
@@ -593,8 +921,9 @@ def cmd_show(args):
             for cf in comment_files:
                 c_name = os.path.splitext(os.path.basename(cf))[0]
                 print("\n[{}]".format(c_name))
-                with open(cf, 'r') as f:
-                    print(f.read().strip())
+                # Comments are byte-faithful by design (stdin bodies
+                # may be arbitrary bytes): display losslessly only.
+                print(_read_text_display(cf).strip())
 
         attachments_dir = os.path.join(issue_dir, 'attachments')
         attachments = os.listdir(attachments_dir) if os.path.isdir(attachments_dir) else []
@@ -684,12 +1013,10 @@ def cmd_close(args):
         title = _title_from_line(raw_line)
         full_hash = mint_hash_unique(title, _all_hash_tokens())
         minted = format_archive_line("{} hash:{}".format(raw_line, full_hash)) + "\n"
-        with open(TODO_FILE, 'r') as f:
-            lines = f.readlines()
+        lines = _read_text_lines(TODO_FILE)
         n = int(args.identifier)
         new_todo_lines = lines[:n - 1] + lines[n:]
-        with open(TODO_FILE, 'w') as f:
-            f.writelines(new_todo_lines)
+        _write_lines_bytes(TODO_FILE, new_todo_lines)
         append_done_line(minted)
         _trace(args, "close: minted hash {} for no-hash line {}".format(full_hash, n))
         print("Closed and archived issue [{}] (hash minted at close)".format(full_hash))
@@ -698,8 +1025,7 @@ def cmd_close(args):
     full_hash = resolve_identifier(args, args.identifier)
 
     # Read todo.txt, find line, remove, and append to done.txt with 'x YYYY-MM-DD'
-    with open(TODO_FILE, 'r') as f:
-        lines = f.readlines()
+    lines = _read_text_lines(TODO_FILE)
 
     new_todo_lines = []
     matched_line = None
@@ -715,11 +1041,10 @@ def cmd_close(args):
             new_todo_lines.append(line)
 
     if not matched_line:
-        print("Error: Issue hash '{}' not found in active {} (might already be closed).".format(full_hash, TODO_FILE), file=sys.stderr)
+        _print_encoded("Error: Issue hash '{}' not found in active {} (might already be closed).".format(full_hash, TODO_FILE), stream=sys.stderr)
         sys.exit(1)
 
-    with open(TODO_FILE, 'w') as f:
-        f.writelines(new_todo_lines)
+    _write_lines_bytes(TODO_FILE, new_todo_lines)
 
     append_done_line(matched_line)
 
@@ -736,33 +1061,24 @@ def cmd_close(args):
 # ---------------------------------------------------------------------------
 
 def _read_raw_lines(filepath):
-    # newline='' + binary-safe join: a rewrite is byte-identical apart
-    # from the appended tokens (CRLF worktrees stay CRLF). Invalid UTF-8
-    # fails loudly rather than silently mangling bytes.
-    with io.open(filepath, 'r', encoding='utf-8', newline='') as f:
-        raw = f.read()
-    if not raw:
-        return []
-    parts = raw.split('\n')
-    lines = ["{}\n".format(p) for p in parts[:-1]]
-    if parts[-1]:
-        lines.append(parts[-1])
-    return lines
+    # newline='' semantics via _read_text_lines: a rewrite is
+    # byte-identical apart from the appended tokens (CRLF worktrees
+    # stay CRLF). Invalid UTF-8 fails with actionable context unless
+    # tolerant mode (TODO_TOLERANT_UTF8=1) escapes bad bytes as \xNN.
+    return _read_text_lines(filepath)
 
 def _write_raw_lines(filepath, lines):
-    with io.open(filepath, 'w', encoding='utf-8', newline='') as f:
-        f.write(''.join(lines))
+    _write_lines_bytes(filepath, lines)
 
 def _all_hash_tokens():
     taken = set()
     for filepath in (TODO_FILE, DONE_FILE):
         if not os.path.exists(filepath):
             continue
-        with io.open(filepath, 'r', encoding='utf-8', newline='') as f:
-            for line in f:
-                h = _hash_of_line(line)
-                if h:
-                    taken.add(h.lower())
+        for line in _read_text_lines(filepath):
+            h = _hash_of_line(line)
+            if h:
+                taken.add(h.lower())
     return taken
 
 def _unhashed_line_numbers(lines):
@@ -874,7 +1190,7 @@ def cmd_edit(args):
     issue_dir = _ensure_issue_dir(full_hash)
     issue_md_path = os.path.join(issue_dir, 'issue.md')
     if not os.path.exists(issue_md_path):
-        with open(issue_md_path, 'w') as f:
+        with _open_write_text(issue_md_path) as f:
             line = find_line_by_hash(TODO_FILE, full_hash) or find_line_by_hash(DONE_FILE, full_hash)
             title = _title_from_line(line) if line else full_hash
             f.write("# {}\n".format(title))
@@ -888,7 +1204,7 @@ def cmd_edit(args):
     try:
         subprocess.call([editor, issue_md_path])
     except OSError as e:
-        print("Error launching editor '{}': {}".format(editor, e), file=sys.stderr)
+        _print_encoded("Error launching editor '{}': {}".format(editor, e), stream=sys.stderr)
         sys.exit(1)
 
 def main():
@@ -961,18 +1277,31 @@ def main():
             parser.print_help()
             sys.exit(0)
         if len(sys.argv) > 3:
-            print("Error: help takes at most one topic: {}".format(
-                ', '.join(subparsers.choices)), file=sys.stderr)
+            _print_encoded("Error: help takes at most one topic: {}".format(
+                ', '.join(subparsers.choices)), stream=sys.stderr)
             sys.exit(1)
         topic = sys.argv[2]
         if topic in subparsers.choices:
             subparsers.choices[topic].print_help()
             sys.exit(0)
-        print("Error: unknown help topic '{}': choose from {}".format(
-            topic, ', '.join(subparsers.choices)), file=sys.stderr)
+        _print_encoded("Error: unknown help topic '{}': choose from {}".format(
+            topic, ', '.join(subparsers.choices)), stream=sys.stderr)
         sys.exit(1)
 
     args = parser.parse_args()
+
+    # py2 argv arrives as cp1252/mbcs bytes (see _to_text): coerce the
+    # text-carrying fields to unicode once, so every command sees text
+    # and generate_hash/format can encode UTF-8 deterministically.
+    # py3 argv is already str: _to_text returns it unchanged.
+    for _field in ('title', 'description', 'priority', 'project',
+                   'context', 'identifier', 'dir', 'file',
+                   'priority_filter'):
+        _val = getattr(args, _field, None)
+        if _val is not None and not isinstance(_val, type(u'')):
+            setattr(args, _field, _to_text(_val))
+    if isinstance(getattr(args, 'text', None), list):
+        args.text = [_to_text(_t) for _t in args.text]
 
     # ADR-0017: apply store location (flags > env vars > defaults) before
     # any command touches the store.

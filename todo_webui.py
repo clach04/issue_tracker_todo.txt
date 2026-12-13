@@ -501,22 +501,22 @@ def main():
     try:
         listen_port = int(listen_port)
     except ValueError:
-        print('Error: LISTEN_PORT {!r} is not an integer'.format(listen_port),
-              file=sys.stderr)
+        todo._print_encoded('Error: LISTEN_PORT {!r} is not an integer'.format(listen_port),
+                            stream=sys.stderr)
         sys.exit(1)
 
-    print('Python %s on %s' % (sys.version, sys.platform))
+    todo._print_encoded('Python %s on %s' % (sys.version, sys.platform))
     if anywsgi:
         anywsgi.my_start_server(application, listen_address=listen_address,
                                 listen_port=listen_port)
     else:
         from wsgiref.simple_server import make_server
-        print("Starting wsgiref HTTP server on http://%s:%d ..." % (listen_address, listen_port))
+        todo._print_encoded("Starting wsgiref HTTP server on http://%s:%d ..." % (listen_address, listen_port))
         httpd = make_server(listen_address, listen_port, application)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
-            print('\nServer stopped by user.')
+            todo._print_encoded('\nServer stopped by user.')
 
 
 if __name__ == '__main__':

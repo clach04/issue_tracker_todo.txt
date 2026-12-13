@@ -46,9 +46,14 @@ TAB_WIDTH = 4
 # ---------------------------------------------------------------------------
 
 def _read_lines(path):
-    """Read the source file as a list of lines with EOL stripped."""
-    with io.open(path, 'r', encoding='utf-8') as f:
-        raw = f.read()
+    """Read the source file as a list of lines with EOL stripped.
+
+    Canonical UTF-8 (ADR-0019): the source file is read through
+    todo._read_text_strict, so a legacy cp1252 markdown file fails
+    with the file/offset message (or reads losslessly under
+    TODO_TOLERANT_UTF8=1) instead of a raw traceback or mojibake.
+    """
+    raw = todo._read_text_strict(path)
     if not raw:
         return []
     lines = raw.split('\n')
@@ -428,8 +433,9 @@ def _next_index_line_number():
     """Predict the line append_index_line would use (ADR-0004 append)."""
     if not os.path.exists(todo.TODO_FILE):
         return 1
-    with open(todo.TODO_FILE, 'r') as f:
-        existing = f.read()
+    # Canonical UTF-8 read (ADR-0019): counting lines must not depend
+    # on the locale encoding (cp1252 on Windows py2/py3).
+    existing = todo._read_text_strict(todo.TODO_FILE)
     if existing and not existing.endswith('\n'):
         existing += '\n'
     return existing.count('\n') + 1

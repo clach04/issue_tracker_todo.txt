@@ -28,3 +28,4 @@ x 2026-11-11 (A) 2026-11-08 TODO.md conversion bug. see https://github.com/clach
 x 2026-11-11 2026-11-11 md2todo: fail hard on unclosed fence at EOF (sanity check in parse phase) hash:40f5fad4
 x 2026-11-11 2026-11-11 md2todo: inline fence (open+close on same line) swallows all following items until next fence marker hash:4ae2da8b
 x 2026-11-13 2026-11-13 avoid concurrency issue with global variables (i.e. not file mutex) hash:d48446e0
+x 2026-12-12 2026-12-12 canonical UTF-8 encoding everywhere (ADR-0019): pin all text I/O to utf-8, strict reads with actionable error, opt-in TODO_TOLERANT_UTF8 \xNN lossless mode, stdout utf-8 backslashreplace; regression tests added hash:dceb2503 +trackertool @bug

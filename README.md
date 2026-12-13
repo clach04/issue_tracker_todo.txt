@@ -163,6 +163,36 @@ Consequences:
     and nothing re-derives them: the `hash:` token in the Index, or in
     `done.txt` after closing, is the only record.
 
+## Text encoding: canonical UTF-8 (ADR-0019)
+
+Every text file the tracker reads or writes is UTF-8, pinned explicitly
+(the locale encoding is never trusted - on Windows that means cp1252
+never leaks into `todo.txt`). Line endings are preserved verbatim
+(`newline=''`: a CRLF worktree stays CRLF).
+
+- Non-ASCII titles/descriptions/comments are fine on py2 and py3:
+  they are stored as UTF-8 bytes. `add` with an em-dash or a snowman
+  in the title works, and the next `add` works too.
+- Reads are strict UTF-8 by default. A legacy file with invalid bytes
+  (e.g. written by an old version in cp1252) fails loudly with the
+  file name, byte offset, and the offending byte - and is left
+  untouched - instead of a raw traceback.
+- Opt-in tolerant mode repairs such files losslessly:
+  `TODO_TOLERANT_UTF8=1` reads undecodable bytes as literal `\xNN`
+  escapes, which round-trip back to the identical bytes on rewrite.
+  Turn it on, fix/transcode the bytes to UTF-8, then turn it off.
+- `show` descriptions/comments and the web UI are display-only and
+  never crash on stray bytes (undecodable bytes show as `\xNN`
+  escapes / replacement chars). Comments from stdin stay
+  byte-faithful as before.
+- Console output is UTF-8 with `\uXXXX` escapes for characters the
+  console cannot encode, so printing never crashes a cp1252 terminal.
+
+Python 2 note: on Windows, py2 `sys.argv` arrives as cp1252 bytes and
+characters outside cp1252 are already turned into `?` by the OS before
+the program sees them. Such titles are unrecoverable under py2 (use
+py3, or pipe text via stdin); everything else works.
+
 ## Minting hashes for hand-written lines
 
 Because `todo.txt` is a plain text file, lines can be written by hand
