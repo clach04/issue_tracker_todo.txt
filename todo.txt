@@ -29,3 +29,4 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 2026-11-11 md2todo: extra test ideas for fence handling (deferred) hash:bcdb0f31
 2026-11-13 consider color output, if only for number and hash in `list` hash:f7f5472f
 (C) 2026-12-16 web UI: show Priority column as bare letter, not raw '(A)' token hash:3f7ccf71 +trackertool @feature
+2026-12-16 webui: make_app() factory for embedding todo_webui.py in another WSGI app hash:272dcbb2 +trackertool @feature
