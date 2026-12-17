@@ -61,3 +61,7 @@ Alternatives:
   immutable read-only attributes and no key typos.
 - Keep `make_app(lock=...)`: rejected - the only caller does not rely
   on it and the state it serialized no longer exists.
+
+Follow-up: ADR-0022 completes the de-globalization for the remaining
+process-global state (stdio and `sys.exit`); `cmd_*` take `out`/`err`/
+`in_` streams and raise `todo.TodoError` instead of exiting.

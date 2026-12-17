@@ -35,3 +35,4 @@ x 2026-12-16 2026-12-16 webui: make_app() factory for embedding todo_webui.py in
 x 2026-12-17 2026-12-17 test_webui.py TestWebUI pollutes the real store when TODO_TRACKER_DIR is set hash:0f6a64dc +trackertool @bug
 x 2026-12-17 (B) 2026-12-17 De-globalize todo.py store paths: todo.Store + resolve_store, drop TODO_FILE/DONE_FILE/ISSUES_DIR globals hash:34fc5572 +trackertool
 x 2026-12-17 (B) 2026-12-17 test_webui.py test_show_page_ambiguous_prefix_404 flakes when the shared hash prefix is a digit line number hash:0f8509d8 +trackertool @bug
+x 2026-12-17 (C) 2026-12-17 todo.py cmd_* still swap sys.stdout/stderr/stdin and sys.exit(1): un-reentrant for in-process callers hash:1721ad20 +trackertool @api

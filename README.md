@@ -327,12 +327,21 @@ non-existent dir is a valid empty tracker. The default store is
 `todo.txt` + `done.txt` + `.issues/` in the current directory, exactly
 as before.
 
-**Library API (ADR-0021):** there are no store module globals. Call
+**Library API (ADR-0021, ADR-0022):** there are no store module globals
+and no process-global stdio. Call
 `todo.resolve_store(dir_value=None, file_value=None)` to get an
 immutable `todo.Store` (read-only `todo_path`, `done_path`,
-`issues_dir`) and pass it to every `cmd_*(args, store)` call, or pass
-`store=None` to resolve flags > env vars > cwd defaults at call time.
-Resolution happens per call, never at import.
+`issues_dir`) and pass it to every
+`cmd_*(args, store=None, out=None, err=None)` call (`cmd_comment` also
+takes `in_=None`), or pass `store=None` to resolve flags > env vars >
+cwd defaults at call time. `out`/`err`/`in_` default to the current
+`sys.stdout`/`sys.stderr`/`sys.stdin`, looked up at call time.
+
+Failures raise `todo.TodoError` (`.msg` is the full `'Error: ...'`
+text) instead of calling `sys.exit(1)`; the CLI boundaries
+(`todo.main()`, `md2todo.main()`) catch it, print `.msg` to stderr, and
+exit 1. In-process callers pass their own streams and catch the
+exception, so no process-global stream swapping is needed.
 
 ## Importing a GFM task list (`md2todo.py`)
 
@@ -457,6 +466,8 @@ returns a WSGI callable to mount inside a host server:
   vendored libraries; sorting/copy still work, markdown/highlight no-op).
 
 There is no `lock` parameter: the store globals it guarded are gone.
+Resolver errors are caught as `todo.TodoError` and returned as 404; the
+app never swaps `sys.stdout`/`sys.stderr` (ADR-0022).
 
 Page links and asset URLs are built from `SCRIPT_NAME`, so mounting at a
 prefix (e.g. `/tracker/`) works. The module-level `application` and

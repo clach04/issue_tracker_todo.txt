@@ -454,8 +454,12 @@ def _generate_title_hash(title):
     return hasher.hexdigest()[:8]
 
 
-def run_import(plan, args, dry_run, store):
-    """Mint, write issue.md / Index / Archive lines; return the counters."""
+def run_import(plan, args, dry_run, store, out=None):
+    """Mint, write issue.md / Index / Archive lines; return the counters.
+
+    out: stream for progress lines (None -> sys.stdout at call time,
+    ADR-0022: in-process callers pass their own stream).
+    """
     taken = todo._all_hash_tokens(store)
     preexisting = set(taken)
     next_line = _next_index_line_number(store)
@@ -492,27 +496,27 @@ def run_import(plan, args, dry_run, store):
                                             context=args.context)
         if dry_run:
             if item['open']:
-                print("would create (open) line {}: {}".format(next_line, item['index_title']))
+                todo._print_encoded("would create (open) line {}: {}".format(next_line, item['index_title']), stream=out)
             else:
-                print("would create (closed) -> {}: {}".format(store.done_path, item['index_title']))
+                todo._print_encoded("would create (closed) -> {}: {}".format(store.done_path, item['index_title']), stream=out)
             if item['issue_md'] is not None:
-                print("would create issue.md: {}".format(_issue_md_path(issue_hash, store)))
+                todo._print_encoded("would create issue.md: {}".format(_issue_md_path(issue_hash, store)), stream=out)
             if item['originally_checked']:
-                print("  (would record '{}' in issue.md)".format(ORIGINALLY_CHECKED_LINE))
+                todo._print_encoded("  (would record '{}' in issue.md)".format(ORIGINALLY_CHECKED_LINE), stream=out)
             if item['open']:
                 next_line += 1
         else:
             if item['issue_md'] is not None:
                 _write_issue_md(issue_hash, item['issue_md'], store)
-                print("wrote {}".format(_issue_md_path(issue_hash, store)))
+                todo._print_encoded("wrote {}".format(_issue_md_path(issue_hash, store)), stream=out)
             if item['open']:
                 number = todo.append_index_line(index_line, store)
-                print("created (open) line {}: '{}' hash:{}".format(
-                    number, item['index_title'], issue_hash))
+                todo._print_encoded("created (open) line {}: '{}' hash:{}".format(
+                    number, item['index_title'], issue_hash), stream=out)
             else:
                 todo.append_done_line(todo.format_archive_line(index_line), store)
-                print("created (closed) -> {}: '{}' hash:{}".format(
-                    store.done_path, item['index_title'], issue_hash))
+                todo._print_encoded("created (closed) -> {}: '{}' hash:{}".format(
+                    store.done_path, item['index_title'], issue_hash), stream=out)
         counts['open' if item['open'] else 'closed'] += 1
         if item['issue_md'] is not None:
             counts['issue_md'] += 1
@@ -550,52 +554,60 @@ def build_parser():
                         help='Trace-level output for major steps')
     return parser
 
-def _report_warnings(warnings, path):
+def _report_warnings(warnings, path, err=None):
     for node in warnings:
-        print("warning: skipped empty checklist item at line {} of {}".format(
-            node['line'], path), file=sys.stderr)
+        todo._print_encoded("warning: skipped empty checklist item at line {} of {}".format(
+            node['line'], path), stream=sys.stderr if err is None else err)
     if warnings:
-        print("warning: skipped {} empty checklist item(s);"
+        todo._print_encoded("warning: skipped {} empty checklist item(s);"
               " any children were promoted to top-level issues".format(len(warnings)),
-              file=sys.stderr)
+              stream=sys.stderr if err is None else err)
 
-def main(argv=None):
+def main(argv=None, out=None, err=None):
+    """CLI entry point. ADR-0022: out/err default to the current sys
+    streams; todo.TodoError becomes 'Error: ...' on err plus exit 1."""
     args = build_parser().parse_args(argv)
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
     # ADR-0017: resolve store location (flags > env vars > defaults)
     # before touching the store.
     store = todo.resolve_store(dir_value=args.dir, file_value=args.file)
-    if args.flatten:
-        # The name is locked by ADR-0006 so a later version cannot be
-        # forced to pick a different flag.
-        todo._fail("--flatten is not implemented yet (v1 imports top-level items only)")
-    if not os.path.exists(args.input):
-        todo._fail("file not found: {}".format(args.input))
-    lines = _read_lines(args.input)
-    todo._trace(args, "md2todo: read {} line(s) from {}".format(len(lines), args.input))
-    unclosed_line = _unclosed_fence_line(lines)
-    if unclosed_line is not None:
-        # Fail hard (hash:40f5fad4): an unclosed fence swallows everything
-        # after it to EOF, so items are silently lost. Fix the source file.
-        todo._fail("unclosed fence opens at line {} of {} and never closes;"
-                   " the fence would swallow everything after it to EOF."
-                   " Close the fence in the source file".format(
-                       unclosed_line, args.input))
-    plan, warnings = build_plan(lines)
-    if not plan:
-        _report_warnings(warnings, args.input)
-        todo._fail("no checklist items found in {}".format(args.input))
-    _report_warnings(warnings, args.input)
-    todo._trace(args, "md2todo: {} issue(s) planned, dry_run={}".format(len(plan), args.dry_run))
-    if not args.dry_run:
-        todo.ensure_environment(store)
-    counts = run_import(plan, args, args.dry_run, store)
+    try:
+        if args.flatten:
+            # The name is locked by ADR-0006 so a later version cannot be
+            # forced to pick a different flag.
+            todo._fail("--flatten is not implemented yet (v1 imports top-level items only)")
+        if not os.path.exists(args.input):
+            todo._fail("file not found: {}".format(args.input))
+        lines = _read_lines(args.input)
+        todo._trace(args, "md2todo: read {} line(s) from {}".format(len(lines), args.input), err=err)
+        unclosed_line = _unclosed_fence_line(lines)
+        if unclosed_line is not None:
+            # Fail hard (hash:40f5fad4): an unclosed fence swallows everything
+            # after it to EOF, so items are silently lost. Fix the source file.
+            todo._fail("unclosed fence opens at line {} of {} and never closes;"
+                       " the fence would swallow everything after it to EOF."
+                       " Close the fence in the source file".format(
+                           unclosed_line, args.input))
+        plan, warnings = build_plan(lines)
+        if not plan:
+            _report_warnings(warnings, args.input, err=err)
+            todo._fail("no checklist items found in {}".format(args.input))
+        _report_warnings(warnings, args.input, err=err)
+        todo._trace(args, "md2todo: {} issue(s) planned, dry_run={}".format(len(plan), args.dry_run), err=err)
+        if not args.dry_run:
+            todo.ensure_environment(store)
+        counts = run_import(plan, args, args.dry_run, store, out=out)
+    except todo.TodoError as e:
+        todo._print_encoded(e.msg, stream=err)
+        sys.exit(1)
     verb = "would import" if args.dry_run else "imported"
-    print("{} {} issue(s): {} open, {} closed; {} issue.md file(s)".format(
-        verb, len(plan), counts['open'], counts['closed'], counts['issue_md']))
+    todo._print_encoded("{} {} issue(s): {} open, {} closed; {} issue.md file(s)".format(
+        verb, len(plan), counts['open'], counts['closed'], counts['issue_md']), stream=out)
     if args.dry_run:
-        print("note: hashes are deterministic (title-only); re-importing"
+        todo._print_encoded("note: hashes are deterministic (title-only); re-importing"
               " unchanged content fails loudly until the tracker is"
-              " cleaned up (ADR-0006 amendment 2026-11-08c)")
+              " cleaned up (ADR-0006 amendment 2026-11-08c)", stream=out)
 
 if __name__ == '__main__':
     main()

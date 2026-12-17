@@ -44,3 +44,17 @@ class StoreTestCase(unittest.TestCase):
                 os.environ[name] = value
         os.chdir(self.old_cwd)
         shutil.rmtree(self.test_dir)
+
+
+def assert_todo_error(testcase, fn):
+    """Run fn; assert it raises todo.TodoError; return its message text.
+
+    ADR-0022: cmd_* raise TodoError (the message already carries the
+    'Error: ' prefix) instead of printing to stderr and calling
+    sys.exit(1). The CLI boundary (main) prints it and exits 1.
+    """
+    try:
+        fn()
+    except todo.TodoError as e:
+        return e.msg
+    testcase.fail('expected todo.TodoError, nothing was raised')

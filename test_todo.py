@@ -16,7 +16,7 @@ import re
 
 import todo
 import md2todo
-from test_helpers import StoreTestCase
+from test_helpers import StoreTestCase, assert_todo_error
 
 def _ns(**kw):
     # Construct command args with verbose OFF by default (quiet tests).
@@ -198,8 +198,10 @@ class TestLocalIssueTracker(StoreTestCase):
         try:
             todo.cmd_add(args, self.store)
             code = 0
-        except SystemExit as exc:
-            code = exc.code
+        except todo.TodoError as exc:
+            code = 1
+            err = _capture_stderr()
+            todo._print_encoded(exc.msg, stream=err)
         finally:
             sys.stdout, sys.stderr = old_out, old_err
         return _as_text(err), code
@@ -396,18 +398,11 @@ class TestLocalIssueTracker(StoreTestCase):
     def test_comment_dash_marker_conflict_with_text_arg_fails(self):
         issue_hash = self._add("Stdin conflict issue")
         self._fake_stdin(b'piped body\n')
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                                     text="inline text"), self.store)
+            out = assert_todo_error(self, lambda: todo.cmd_comment(
+                _ns(identifier="hash:"+issue_hash, text="inline text"), self.store))
         finally:
-            sys.stderr = old_stderr
             self._restore_stdin()
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
         self.assertIn("both a text argument", out)
         self.assertIn("piped stdin", out)
         # No comment file created on failure.
@@ -417,17 +412,11 @@ class TestLocalIssueTracker(StoreTestCase):
     def test_comment_dash_marker_empty_stdin_fails(self):
         issue_hash = self._add("Stdin empty issue")
         self._fake_stdin(b'')
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
+            out = assert_todo_error(self, lambda: todo.cmd_comment(
+                _ns(identifier="hash:"+issue_hash, text="-"), self.store))
         finally:
-            sys.stderr = old_stderr
             self._restore_stdin()
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
         self.assertIn("no stdin content", out)
         comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
@@ -444,17 +433,11 @@ class TestLocalIssueTracker(StoreTestCase):
         # buffer points at an empty pipe so any read() is empty too.
         import io
         sys.stdin = _TtyStdin(io.BytesIO(b''))
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
+            out = assert_todo_error(self, lambda: todo.cmd_comment(
+                _ns(identifier="hash:"+issue_hash, text="-"), self.store))
         finally:
-            sys.stderr = old_stderr
             sys.stdin = self._old_stdin
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
         self.assertIn("stdin is a terminal", out)
         comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
@@ -464,18 +447,11 @@ class TestLocalIssueTracker(StoreTestCase):
         # loud error, not just the dash marker.
         issue_hash = self._add("Stdin text conflict issue")
         self._fake_stdin(b'piped body\n')
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                                     text="inline text"), self.store)
+            out = assert_todo_error(self, lambda: todo.cmd_comment(
+                _ns(identifier="hash:"+issue_hash, text="inline text"), self.store))
         finally:
-            sys.stderr = old_stderr
             self._restore_stdin()
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
         self.assertIn("both a text argument", out)
         comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
@@ -512,17 +488,7 @@ class TestLocalIssueTracker(StoreTestCase):
         self._add("Second issue")
 
         show_args = _ns(identifier="nonexistent")
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_show(show_args, self.store)
-        finally:
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)
-        # Expected-error stderr is captured AND asserted (noise -> check).
-        out = _as_text(stderr)
+        out = assert_todo_error(self, lambda: todo.cmd_show(show_args, self.store))
         self.assertIn("No issue found", out)
 
     # show: explicit hash token for copy/paste
@@ -576,23 +542,16 @@ class TestLocalIssueTracker(StoreTestCase):
     def test_resolve_line_number_out_of_range_falls_through(self):
         # Out-of-range all-digit token: not a line number (todo.txt is
         # small), so fall through to hash then title (ADR-0002).
-        self._add("Only issue")
-        h = self._extract_hash_from_todo()
-        if todo.HEX_RE.match(h):
-            # Bare token only reaches the hash path when not all-digits;
-            # the all-digits case is covered by the explicit-hash tests.
-            self.assertEqual(todo.resolve_identifier(
-                _ns(identifier="hash:" + h, verbose=False), "hash:" + h, self.store), h)
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99", self.store)
-        finally:
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
+        # Deterministic fixture: a fixed hash that cannot start with '99'
+        # (a random hash starting '99' would resolve via hash prefix and
+        # make this test flaky).
+        self._write_raw(self.store.todo_path,
+                        "2026-11-06 only issue hash:deadbeef\n")
+        h = "deadbeef"
+        self.assertEqual(todo.resolve_identifier(
+            _ns(identifier="hash:" + h, verbose=False), "hash:" + h, self.store), h)
+        out = assert_todo_error(self, lambda: todo.resolve_identifier(
+            _ns(identifier="99", verbose=False), "99", self.store))
         self.assertIn("no issue found matching", out.lower())  # hash+title miss
         self.assertIn("hash prefix or title '99'", out)  # fell through both
 
@@ -632,16 +591,8 @@ class TestLocalIssueTracker(StoreTestCase):
     def test_resolve_ambiguous_title_lists_matches(self):
         self._add("Fix login bug")
         self._add("Fix login page")
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="login", verbose=False), "login", self.store)
-        finally:
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)
-        out = _as_text(stderr)
+        out = assert_todo_error(self, lambda: todo.resolve_identifier(
+            _ns(identifier="login", verbose=False), "login", self.store))
         self.assertIn("Ambiguous identifier", out)
         self.assertIn("title matches:", out)
         self.assertIn("Fix login bug", out)
@@ -652,19 +603,16 @@ class TestLocalIssueTracker(StoreTestCase):
         # Out-of-range all-digit token falls through to hash then title
         # (ADR-0002), so a digit-only title like '12345' is now reachable
         # by bare token when the line number is out of range.
-        self._add("12345")
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99", self.store)
-        finally:
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)  # no line 99, no hash, no title
+        # Deterministic fixture: a fixed hash that cannot start with '99'
+        # (a random hash starting '99' would resolve via hash prefix and
+        # make this test flaky).
+        self._write_raw(self.store.todo_path,
+                        "2026-11-06 12345 hash:deadbeef\n")
+        assert_todo_error(self, lambda: todo.resolve_identifier(
+            _ns(identifier="99", verbose=False), "99", self.store))  # no line 99, no hash, no title
 
         # Reachable via explicit hash form always.
-        h = self._extract_hash_from_todo()
+        h = "deadbeef"
         resolved = todo.resolve_identifier(_ns(identifier="hash:" + h, verbose=False),
                                            "hash:" + h, self.store)
         self.assertEqual(resolved, h)
@@ -672,9 +620,8 @@ class TestLocalIssueTracker(StoreTestCase):
         # Reachable by bare token via the out-of-range fall-through.
         # '12345' is out of range (1 issue in todo.txt), so it resolves
         # as a hash prefix or title.
-        bare = "12345" if todo.HEX_RE.match(h) else "99999"
-        resolved = todo.resolve_identifier(_ns(identifier=bare, verbose=False), bare, self.store)
-        self.assertEqual(resolved, h)
+        resolved = todo.resolve_identifier(
+            _ns(identifier="12345", verbose=False), "12345", self.store)
         self.assertEqual(resolved, h)
 
     def test_resolve_hex_wins_over_title_prints_note(self):
@@ -793,17 +740,12 @@ class TestLocalIssueTracker(StoreTestCase):
         h = self._extract_hash_from_todo()
         old_find = todo._find_editor
         todo._find_editor = lambda: None
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_edit(_ns(identifier="hash:"+h, verbose=False), self.store)
+            out = assert_todo_error(self, lambda: todo.cmd_edit(
+                _ns(identifier="hash:"+h, verbose=False), self.store))
         finally:
             todo._find_editor = old_find
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)
-        self.assertIn("no editor found", _as_text(stderr))
+        self.assertIn("no editor found", out)
 
     # edit: TODO_NO_EDITOR suppresses the editor launch (batch/CI)
 
@@ -823,15 +765,12 @@ class TestLocalIssueTracker(StoreTestCase):
             os.environ['TODO_NO_EDITOR'] = old
 
     def _edit_capturing_stderr(self, identifier):
-        stderr = _capture_stderr()
-        old_err = sys.stderr
-        sys.stderr = stderr
+        # ADR-0022: cmd_* raise TodoError; return (exit code, message).
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_edit(_ns(identifier=identifier, verbose=False), self.store)
-        finally:
-            sys.stderr = old_err
-        return excinfo.exception.code, _as_text(stderr)
+            todo.cmd_edit(_ns(identifier=identifier, verbose=False), self.store)
+        except todo.TodoError as e:
+            return 1, e.msg
+        self.fail('expected todo.TodoError for identifier {!r}'.format(identifier))
 
     def test_edit_launch_disabled_by_env_fails_loudly(self):
         h = self._add("Batch issue")
@@ -1006,18 +945,8 @@ class TestLocalIssueTracker(StoreTestCase):
         return [n for n, _l in self._rows(self._list(priority_filter=spec, **kw))]
 
     def _filter_error(self, spec, **kw):
-        # Run the filter and return stderr text (asserting exit code 1).
-        err = _capture_stderr()
-        old_err = sys.stderr
-        sys.stderr = err
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                self._list(priority_filter=spec, **kw)
-        finally:
-            sys.stderr = old_err
-        self.assertEqual(excinfo.exception.code, 1,
-                         "spec {!r} must fail loudly".format(spec))
-        return _as_text(err)
+        # Run the filter and return the TodoError message text (ADR-0022).
+        return assert_todo_error(self, lambda: self._list(priority_filter=spec, **kw))
 
     def test_priority_filter_exact(self):
         self._seed_priority_rows()
@@ -1127,16 +1056,9 @@ class TestLocalIssueTracker(StoreTestCase):
     def test_close_twice_errors(self):
         h = self._add("Once only")
         todo.cmd_close(_ns(identifier="hash:"+h), self.store)
-        stderr = _capture_stderr()
-        old_stderr = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_close(_ns(identifier="hash:"+h), self.store)
-        finally:
-            sys.stderr = old_stderr
-        self.assertEqual(excinfo.exception.code, 1)
-        self.assertIn("might already be closed", _as_text(stderr))
+        out = assert_todo_error(self, lambda: todo.cmd_close(
+            _ns(identifier="hash:"+h), self.store))
+        self.assertIn("might already be closed", out)
 
     # ------------------------------------------------------------------
     # hash: mint hashes for Unhashed Lines (ADR-0003)
@@ -1169,16 +1091,8 @@ class TestLocalIssueTracker(StoreTestCase):
         return _as_text(out)
 
     def _mint_expecting_failure(self, identifier=None):
-        stderr = _capture_stderr()
-        old_err = sys.stderr
-        sys.stderr = stderr
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_hash(_ns(identifier=identifier, verbose=False), self.store)
-        finally:
-            sys.stderr = old_err
-        self.assertEqual(excinfo.exception.code, 1)
-        return _as_text(stderr)
+        return assert_todo_error(self, lambda: todo.cmd_hash(
+            _ns(identifier=identifier, verbose=False), self.store))
 
     def test_hash_whole_file_preserves_bytes(self):
         todo.ensure_environment(self.store)
@@ -1271,18 +1185,12 @@ class TestLocalIssueTracker(StoreTestCase):
             return 'deadbeef'
 
         todo.generate_hash = fake_generate
-        stderr = _capture_stderr()
-        old_err = sys.stderr
-        sys.stderr = stderr
         try:
-            with self.assertRaises(SystemExit) as excinfo:
-                todo.mint_hash_unique("title", ['deadbeef'])
+            out = assert_todo_error(self, lambda: todo.mint_hash_unique("title", ['deadbeef']))
         finally:
             todo.generate_hash = real_generate
-            sys.stderr = old_err
-        self.assertEqual(excinfo.exception.code, 1)
         self.assertEqual(len(calls), todo.MINT_ATTEMPTS)
-        self.assertIn("could not mint a unique hash", _as_text(stderr))
+        self.assertIn("could not mint a unique hash", out)
 
 
 # ----------------------------------------------------------------------
@@ -1364,19 +1272,17 @@ class TestGfmImport(StoreTestCase):
 
     def _import(self, text, argv_extra=None, expect_failure=False):
         # Run the CLI in-process; return (stdout text, stderr text, code).
+        # ADR-0022: md2todo.main takes out/err streams; pass them instead
+        # of swapping the process-global sys streams.
         name = self._source(text)
         argv = [name] + list(argv_extra or [])
-        old_out, old_err = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = self.out, self.err
+        out_buf, err_buf = _capture_stdout(), _capture_stderr()
+        code = 0
         try:
-            code = 0
-            try:
-                md2todo.main(argv)
-            except SystemExit as exc:
-                code = exc.code
-        finally:
-            sys.stdout, sys.stderr = old_out, old_err
-        out, err = _as_text(self.out), _as_text(self.err)
+            md2todo.main(argv, out=out_buf, err=err_buf)
+        except SystemExit as exc:
+            code = exc.code
+        out, err = _as_text(out_buf), _as_text(err_buf)
         if expect_failure:
             self.assertEqual(code, 1, "expected exit 1; out={!r} err={!r}".format(out, err))
         else:
@@ -1477,12 +1383,12 @@ class TestGfmImport(StoreTestCase):
         # fence (same char required for the close run). The tilde close
         # run does NOT close the backtick fence, so the fence stays open
         # to EOF and the import fails hard (hash:40f5fad4).
-        self._import("- [ ] real\n"
+        _out, err = self._import("- [ ] real\n"
                      "```x~~~\n"
                      "fenced content\n"
                      "~~~\n"
                      "- [ ] after\n", expect_failure=True)
-        self.assertIn("unclosed fence opens at line 2", self.err.getvalue(),
+        self.assertIn("unclosed fence opens at line 2", err,
                       "tilde close run does not close the backtick fence")
 
     def test_inline_fence_trailing_spaces(self):
@@ -1526,24 +1432,24 @@ class TestGfmImport(StoreTestCase):
         # hash:40f5fad4: an unclosed fence swallows everything after it to
         # EOF, silently losing items. The import must fail hard with the
         # line number of the fence opener.
-        self._import("- [ ] real\n"
+        _out, err = self._import("- [ ] real\n"
                      "```\n"
                      "fenced content\n"
                      "- [ ] swallowed\n"
                      "- [ ] also swallowed\n", expect_failure=True)
         self.assertEqual(self._todo_lines(), [], "import must not write anything")
-        self.assertIn("unclosed fence", self.err.getvalue(), "error must name the problem")
-        self.assertIn("line 2", self.err.getvalue(), "error must name the opener line")
+        self.assertIn("unclosed fence", err, "error must name the problem")
+        self.assertIn("line 2", err, "error must name the opener line")
 
     def test_unclosed_fence_no_items_after_fails_hard(self):
         # hash:40f5fad4: the fence is broken as a markdown document even
         # with no items after it, so the import must fail hard too.
-        self._import("- [ ] real\n"
+        _out, err = self._import("- [ ] real\n"
                      "```\n"
                      "fenced content\n", expect_failure=True)
         self.assertEqual(self._todo_lines(), [], "import must not write anything")
-        self.assertIn("unclosed fence", self.err.getvalue(), "error must name the problem")
-        self.assertIn("line 2", self.err.getvalue(), "error must name the opener line")
+        self.assertIn("unclosed fence", err, "error must name the problem")
+        self.assertIn("line 2", err, "error must name the opener line")
 
     def test_balanced_fence_imports_normally(self):
         # hash:40f5fad4: balanced fences are unchanged, imports fine.
@@ -1914,15 +1820,11 @@ class TestGfmImport(StoreTestCase):
         self.assertEqual(self._todo_lines(), [])
 
     def test_missing_file_fails_loudly(self):
-        old_out, old_err = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = self.out, self.err
-        try:
-            with self.assertRaises(SystemExit) as excinfo:
-                md2todo.main(['does-not-exist.md'])
-        finally:
-            sys.stdout, sys.stderr = old_out, old_err
+        out_buf, err_buf = _capture_stdout(), _capture_stderr()
+        with self.assertRaises(SystemExit) as excinfo:
+            md2todo.main(['does-not-exist.md'], out=out_buf, err=err_buf)
         self.assertEqual(excinfo.exception.code, 1)
-        self.assertIn("file not found: does-not-exist.md", _as_text(self.err))
+        self.assertIn("file not found: does-not-exist.md", _as_text(err_buf))
 
     def test_no_checklist_items_fails_loudly(self):
         _out, err = self._import("# Just a heading\n\nprose only\n", expect_failure=True)
@@ -2202,6 +2104,112 @@ class TestStoreLocation(StoreTestCase):
 
 
 # ----------------------------------------------------------------------
+# ADR-0022: passed streams + TodoError (no process-global stdio, no
+# sys.exit inside cmd_*)
+# ----------------------------------------------------------------------
+
+class TestPassedStreams(StoreTestCase):
+
+    def _add_args(self, title):
+        return _ns(title=title, description=None, priority=None,
+                   project=None, context=None)
+
+    def test_cmd_add_writes_only_to_passed_out(self):
+        # No sys.stdout swap: the passed buffer receives the line, and
+        # the process stream is untouched.
+        out, err = _capture_stdout(), _capture_stderr()
+        todo.cmd_add(self._add_args('passed stream issue'), self.store,
+                     out=out, err=err)
+        self.assertIn('Created issue', _as_text(out))
+        self.assertEqual(_as_text(err), '')
+
+    def test_cmd_list_writes_only_to_passed_out(self):
+        todo.cmd_add(self._add_args('listed issue'), self.store,
+                     out=_capture_stdout(), err=_capture_stderr())
+        out = _capture_stdout()
+        todo.cmd_list(_ns(closed=False, priority_filter=None, sort=None,
+                          reverse=False, verbose=False), self.store, out=out)
+        self.assertIn('listed issue', _as_text(out))
+
+    def test_cmd_show_writes_only_to_passed_out(self):
+        out_add = _capture_stdout()
+        todo.cmd_add(self._add_args('shown issue'), self.store,
+                     out=out_add, err=_capture_stderr())
+        h = self._hash_from_todo()
+        out = _capture_stdout()
+        todo.cmd_show(_ns(identifier='hash:' + h, verbose=False), self.store,
+                      out=out)
+        self.assertIn('Hash Token : hash:' + h, _as_text(out))
+
+    def test_cmd_comment_reads_passed_in_stream(self):
+        # in_ replaces the process stdin: no sys.stdin swap needed.
+        out_add = _capture_stdout()
+        todo.cmd_add(self._add_args('stdin stream issue'), self.store,
+                     out=out_add, err=_capture_stderr())
+        h = self._hash_from_todo()
+        raw = b'body from passed stdin\n'
+        buf = io.BytesIO(raw)
+
+        class _Stdin(object):
+            # py3: read_stdin_bytes reads .buffer; py2: read() on the
+            # object itself. Provide both so the same fake works on both.
+            def __init__(self, data):
+                self.buffer = data
+            def read(self):
+                return self.buffer.read()
+            def isatty(self):
+                return False
+        todo.cmd_comment(_ns(identifier='hash:' + h, text='-', verbose=False),
+                         self.store, out=_capture_stdout(),
+                         err=_capture_stderr(), in_=_Stdin(buf))
+        comments_dir = os.path.join(self.store.issues_dir, h, 'comments')
+        name = os.listdir(comments_dir)[0]
+        with open(os.path.join(comments_dir, name), 'rb') as f:
+            self.assertEqual(f.read(), raw)
+
+    def test_error_is_todoerror_not_sysexit(self):
+        # resolve_identifier raises TodoError; it never exits the process.
+        todo.ensure_environment(self.store)
+        try:
+            todo.resolve_identifier(_ns(identifier='nonexistent', verbose=False),
+                                    'nonexistent', self.store)
+        except todo.TodoError as e:
+            self.assertTrue(e.msg.startswith('Error: '),
+                            'TodoError.msg carries the CLI prefix: {!r}'.format(e.msg))
+            self.assertIn('No issue found', e.msg)
+        except SystemExit:
+            self.fail('resolve_identifier must not call sys.exit')
+        else:
+            self.fail('expected todo.TodoError')
+
+    def test_todoerror_message_is_printed_by_cli_boundary(self):
+        # main() catches TodoError, prints .msg to stderr, exits 1.
+        out_buf, err_buf = _capture_stdout(), _capture_stderr()
+        old_argv, old_out, old_err = sys.argv, sys.stdout, sys.stderr
+        sys.argv = ['todo.py', 'show', 'nonexistent']
+        sys.stdout, sys.stderr = out_buf, err_buf
+        try:
+            with self.assertRaises(SystemExit) as excinfo:
+                todo.main()
+        finally:
+            sys.argv, sys.stdout, sys.stderr = old_argv, old_out, old_err
+        self.assertEqual(excinfo.exception.code, 1)
+        self.assertIn('No issue found', _as_text(err_buf))
+
+    def test_verbose_trace_goes_to_passed_err(self):
+        out, err = _capture_stdout(), _capture_stderr()
+        todo.cmd_add(_ns(title='traced issue', description=None, priority=None,
+                         project=None, context=None, verbose=True),
+                     self.store, out=out, err=err)
+        self.assertIn('trace:', _as_text(err))
+
+    def _hash_from_todo(self):
+        with open(self.store.todo_path, 'r') as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return todo._hash_of_line(lines[-1])
+
+
+# ----------------------------------------------------------------------
 # Encoding (ADR-0019): canonical UTF-8 everywhere + tolerant \xNN mode
 #
 # Regression for the cp1252 poisoning bug: on Windows (cp1252 locale)
@@ -2384,14 +2392,15 @@ class TestEncoding(StoreTestCase):
         try:
             try:
                 fn()
-            except SystemExit as e:
-                code = e.code
+            except todo.TodoError as e:
+                code = 1
+                err = e.msg
             else:
                 code = None
-            err = sys.stderr.getvalue()
+                err = ''
         finally:
             sys.stderr = old_err
-        self.assertEqual(code, 1, 'expected exit 1, got {!r} (stderr: {!r})'.format(code, err))
+        self.assertEqual(code, 1, 'expected a TodoError, got {!r} (stderr: {!r})'.format(code, err))
         return err
 
 

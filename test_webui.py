@@ -469,6 +469,26 @@ class TestWebUI(StoreTestCase):
         self.assertEqual(status, '404 Not Found')
         self.assertIn('No issue found', body.decode('utf-8'))
 
+    def test_resolve_does_not_swap_process_streams(self):
+        # ADR-0022: _resolve passes streams and catches TodoError; it must
+        # not touch sys.stdout/sys.stderr (a threaded host would interleave
+        # two swaps). Assert the process objects are identical before/after
+        # on both the success and the failure path.
+        h = self._add('stream swap issue', description='x')
+        app = todo_webui.make_app(store=self.store)
+        before = (sys.stdout, sys.stderr)
+        self.assertEqual(app._resolve(h), h)
+        self.assertEqual((sys.stdout, sys.stderr), before,
+                         '_resolve must not swap sys.stdout/sys.stderr')
+        try:
+            app._resolve('zzzzzzzz')
+        except todo_webui._ResolutionError:
+            pass
+        else:
+            self.fail('expected _ResolutionError')
+        self.assertEqual((sys.stdout, sys.stderr), before,
+                         '_resolve must not swap sys.stdout/sys.stderr on failure')
+
     def test_show_page_unknown_hash_404_with_populated_store(self):
         # Regression (py2): the unknown-hash path only PRINTS once the store
         # has an issue (title matching runs); todo.py's _print_encoded writes

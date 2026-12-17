@@ -264,36 +264,20 @@ class _ResolverArgs(object):
     verbose = False
 
 
-class _Py2TextCapture(object):
-    """Text capture buffer for py2 where io.StringIO is unicode-only.
+class _DiscardStream(object):
+    """Sink for resolver stdout/stderr (ADR-0022: passed streams, no swap).
 
-    todo.py's _print_encoded writes UTF-8 BYTES on py2 (codecs.getwriter
-    around the stream), so io.StringIO raises "TypeError: unicode argument
-    expected, got 'str'" the moment a resolver error is printed - which
-    turned every unknown/ambiguous hash into a 500 on py2 (hash:272dcbb2
-    follow-up). Accept both bytes and unicode; getvalue() returns text.
+    Accepts bytes and unicode: _print_encoded writes UTF-8 BYTES on py2.
     """
-
-    def __init__(self):
-        self._buf = io.BytesIO()
-
     def write(self, data):
-        if isinstance(data, type(u'')):
-            data = data.encode('utf-8')
-        return self._buf.write(data)
+        return len(data)
 
     def flush(self):
-        self._buf.flush()
-
-    def getvalue(self):
-        return self._buf.getvalue().decode('utf-8')
+        pass
 
 
-def _new_capture():
-    """A text capture stream valid for the current Python version."""
-    if sys.version_info[0] >= 3:
-        return io.StringIO()
-    return _Py2TextCapture()
+def _discard():
+    return _DiscardStream()
 
 
 class _ResolutionError(Exception):
@@ -467,16 +451,16 @@ class _App(object):
                 + ''.join(rows) + '</tbody></table></details>')
 
     def _resolve(self, token):
-        # resolve_identifier() reports failures via sys.exit(1) and prints
-        # resolution notes to stdout; capture both streams and convert into
-        # an HTTP 404.
-        old_out, old_err = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = _new_capture(), _new_capture()
+        # ADR-0022: resolve_identifier() raises TodoError instead of
+        # sys.exit(1) and prints notes to the streams it is handed, so no
+        # process-global sys.stdout/sys.stderr swap is needed here (a
+        # threaded host would otherwise interleave captures).
         try:
             return self.todo.resolve_identifier(_ResolverArgs(), token,
-                                                 self.store)
-        except SystemExit:
-            detail = sys.stderr.getvalue().strip()
+                                                 self.store,
+                                                 out=_discard(), err=_discard())
+        except self.todo.TodoError as e:
+            detail = e.msg.strip()
             raise _ResolutionError(detail or
                                    'No issue found matching token {!r}'.format(token))
         except EnvironmentError:
@@ -484,8 +468,6 @@ class _App(object):
             # so 'no issue found' -> 404, not a 500. EnvironmentError covers
             # both py2 IOError and py3 OSError.
             raise _ResolutionError('No issue found matching token {!r}'.format(token))
-        finally:
-            sys.stdout, sys.stderr = old_out, old_err
 
     def _show_page(self, token, query, prefix):
         if 'line' in query:

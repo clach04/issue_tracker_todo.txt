@@ -305,18 +305,22 @@ def _print_encoded(msg, stream=None):
 _ensure_stream_utf8(sys.stdout)
 _ensure_stream_utf8(sys.stderr)
 
-def read_stdin_bytes():
+def read_stdin_bytes(stream=None):
     # Byte-faithful stdin read (comment dash-marker plan; same idiom as
     # ptcipher.py): py3 exposes raw bytes via sys.stdin.buffer; py2's
     # sys.stdin is a file object whose read() already returns raw bytes.
+    # `stream` defaults to sys.stdin at call time (ADR-0022: in-process
+    # callers pass their own stdin instead of swapping the process one).
     # Asserted, not assumed - fails loudly if neither shape appears.
+    if stream is None:
+        stream = sys.stdin
     if IS_PY3:
-        assert hasattr(sys.stdin, 'buffer'), (
-            "expected py3 stdin with .buffer, got {}".format(type(sys.stdin)))
-        return sys.stdin.buffer.read()
-    assert hasattr(sys.stdin, 'read'), (
-        "expected py2 file-like stdin, got {}".format(type(sys.stdin)))
-    return sys.stdin.read()
+        assert hasattr(stream, 'buffer'), (
+            "expected py3 stdin with .buffer, got {}".format(type(stream)))
+        return stream.buffer.read()
+    assert hasattr(stream, 'read'), (
+        "expected py2 file-like stdin, got {}".format(type(stream)))
+    return stream.read()
 
 DASH_MARKER = '-'
 
@@ -526,15 +530,37 @@ def mint_hash_unique(title, taken):
             return candidate
     _fail("could not mint a unique hash for {!r} after {} attempts".format(title, MINT_ATTEMPTS))
 
-def _trace(args, msg):
+class TodoError(Exception):
+    """A user-facing command failure (ADR-0022).
+
+    Carries the complete stderr line(s), already prefixed (e.g. 'Error: ').
+    cmd_* raise it instead of printing to stderr and calling sys.exit(1):
+    in-process callers catch it; main() prints .msg to stderr and exits 1,
+    which keeps the CLI output byte-identical.
+    """
+    def __init__(self, msg):
+        Exception.__init__(self, msg)
+        self.msg = msg
+
+def _fail(msg):
+    raise TodoError("Error: {}".format(msg))
+
+def _trace(args, msg, err=None):
     # Trace-level output for major steps; only under --verbose.
     # Fails fast (AttributeError) if args lacks the verbose attribute.
     if args.verbose:
-        _print_encoded("trace: {}".format(msg), stream=sys.stderr)
+        _print_encoded("trace: {}".format(msg),
+                       stream=sys.stderr if err is None else err)
 
-def _fail(msg):
-    _print_encoded("Error: {}".format(msg), stream=sys.stderr)
-    sys.exit(1)
+def _resolve_streams(out, err):
+    """Resolve None out/err to sys.stdout/sys.stderr at CALL time.
+
+    ADR-0022: cmd_* take optional streams instead of relying on the
+    process-global sys.* objects; None means 'the current sys stream'
+    (resolved here, not at definition time, so swaps still work).
+    """
+    return (sys.stdout if out is None else out,
+            sys.stderr if err is None else err)
 
 # ---------------------------------------------------------------------------
 # Identifier resolution (shared by show / comment / close / edit)
@@ -611,20 +637,20 @@ def _hash_of_line(line):
     return m.group(1)
 
 def _fail_ambiguous(token, hash_matches, title_matches):
-    _print_encoded("Error: Ambiguous identifier '{}' matches multiple issues:".format(token), stream=sys.stderr)
+    lines = ["Error: Ambiguous identifier '{}' matches multiple issues:".format(token)]
     if hash_matches:
-        _print_encoded("  hash matches:", stream=sys.stderr)
+        lines.append("  hash matches:")
         for h in hash_matches:
-            _print_encoded("    - {}".format(h), stream=sys.stderr)
+            lines.append("    - {}".format(h))
     if title_matches:
-        _print_encoded("  title matches:", stream=sys.stderr)
+        lines.append("  title matches:")
         for m in title_matches:
             h = _hash_of_line(m['line'])
             suffix = "[hash:{}]".format(h) if h else "[no hash token]"
-            _print_encoded("    - '{}' {}".format(m['title'], suffix), stream=sys.stderr)
-    sys.exit(1)
+            lines.append("    - '{}' {}".format(m['title'], suffix))
+    raise TodoError("\n".join(lines))
 
-def _pick_title_match(args, token, matches, store):
+def _pick_title_match(args, token, matches, store, err=None):
     if not matches:
         _fail("No issue found matching title substring '{}' in {}".format(token, store.todo_path))
     if len(matches) > 1:
@@ -633,7 +659,7 @@ def _pick_title_match(args, token, matches, store):
     h = _hash_of_line(line)
     if not h:
         _fail("Line for title match '{}' has no hash: token: {}".format(token, line))
-    _trace(args, "resolve: '{}' -> {} via title".format(token, h))
+    _trace(args, "resolve: '{}' -> {} via title".format(token, h), err=err)
     return h
 
 def _in_range_line(token, store):
@@ -650,18 +676,18 @@ def _in_range_line(token, store):
         return None
     return lines[n - 1].strip()
 
-def _resolve_line_number(args, token, store):
+def _resolve_line_number(args, token, store, err=None):
     line = _in_range_line(token, store)
     if line is None:
-        _trace(args, "resolve: '{}' out of range; not a line number".format(token))
+        _trace(args, "resolve: '{}' out of range; not a line number".format(token), err=err)
         return None
     h = _hash_of_line(line)
     if not h:
         _fail("line {} in {} has no hash: token: {}".format(token, store.todo_path, line))
-    _trace(args, "resolve: '{}' -> {} via line number".format(token, h))
+    _trace(args, "resolve: '{}' -> {} via line number".format(token, h), err=err)
     return h
 
-def _resolve_hash_form(args, prefix, explicit, store):
+def _resolve_hash_form(args, prefix, explicit, store, out=None, err=None):
     matches = _glob_hash_prefix(prefix, store)
     # Distinct hashes matching this prefix.
     hashes = []
@@ -676,33 +702,38 @@ def _resolve_hash_form(args, prefix, explicit, store):
             titles = _title_matches(prefix, store)
             if titles:
                 names = ", ".join("'{}'".format(m['title']) for m in titles)
-                print("Note: '{}' resolved via hash {} (also matches title(s): {})".format(prefix, full_hash, names))
-        _trace(args, "resolve: '{}' -> {} via hash prefix".format(prefix, full_hash))
+                _print_encoded("Note: '{}' resolved via hash {} (also matches title(s): {})".format(prefix, full_hash, names),
+                               stream=sys.stdout if out is None else out)
+        _trace(args, "resolve: '{}' -> {} via hash prefix".format(prefix, full_hash), err=err)
         return full_hash
     # Zero hash matches: fall through to title matching.
     titles = _title_matches(prefix, store)
     if titles:
-        return _pick_title_match(args, prefix, titles, store)
+        return _pick_title_match(args, prefix, titles, store, err=err)
     _fail("No issue found matching hash prefix or title '{}'".format(prefix))
 
-def resolve_identifier(args, token, store=None):
+def resolve_identifier(args, token, store=None, out=None, err=None):
     store = _get_store(store)
-    _trace(args, "resolve: token '{}'".format(token))
+    out, err = _resolve_streams(out, err)
+    _trace(args, "resolve: token '{}'".format(token), err=err)
     if token.startswith('hash:'):
-        return _resolve_hash_form(args, token[len('hash:'):], explicit=True, store=store)
+        return _resolve_hash_form(args, token[len('hash:'):], explicit=True, store=store,
+                                  out=out, err=err)
     if DIGITS_RE.match(token):
         # In-range all-digit tokens are Index line numbers. Out-of-range
         # (todo.txt is small) means 'not a line number': fall through to
         # hash prefix, then title (ADR-0002).
-        resolved = _resolve_line_number(args, token, store)
+        resolved = _resolve_line_number(args, token, store, err=err)
         if resolved is not None:
             return resolved
         if HEX_RE.match(token):
-            return _resolve_hash_form(args, token, explicit=False, store=store)
-        return _pick_title_match(args, token, _title_matches(token, store), store)
+            return _resolve_hash_form(args, token, explicit=False, store=store,
+                                      out=out, err=err)
+        return _pick_title_match(args, token, _title_matches(token, store), store, err=err)
     if HEX_RE.match(token):
-        return _resolve_hash_form(args, token, explicit=False, store=store)
-    return _pick_title_match(args, token, _title_matches(token, store), store)
+        return _resolve_hash_form(args, token, explicit=False, store=store,
+                                  out=out, err=err)
+    return _pick_title_match(args, token, _title_matches(token, store), store, err=err)
 
 # ---------------------------------------------------------------------------
 
@@ -714,8 +745,9 @@ def _ensure_issue_dir(issue_hash, store):
         os.makedirs(issue_dir)
     return issue_dir
 
-def cmd_add(args, store=None):
+def cmd_add(args, store=None, out=None, err=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
     ensure_environment(store)
     # ADR-0003: add mints with the same uniqueness retry as 'hash' and
     # close-time minting. 'taken' must be read before the new line exists.
@@ -730,7 +762,8 @@ def cmd_add(args, store=None):
         with _open_write_text(os.path.join(issue_dir, 'issue.md')) as f:
             f.write(_to_text(args.description))
     else:
-        _trace(args, "add: no description; no issue dir created for {}".format(issue_hash))
+        _trace(args, "add: no description; no issue dir created for {}".format(issue_hash),
+               err=err)
 
     # Format todo.txt line: [priority] [date] [title] hash:<id> [+project] [@context]
     new_line = format_index_line(args.title, issue_hash, priority=args.priority,
@@ -743,7 +776,8 @@ def cmd_add(args, store=None):
     # stable while the issue stays open: close removes its line and
     # shifts later numbers; hand edits can renumber too.)
     line_number = append_index_line(new_line, store)
-    print("Created issue [{}] at line {}: '{}'".format(issue_hash, line_number, args.title))
+    _print_encoded("Created issue [{}] at line {}: '{}'".format(issue_hash, line_number, args.title),
+                   stream=out)
 
 def format_index_line(title, issue_hash, priority=None, project=None,
                       context=None, date=None):
@@ -877,7 +911,7 @@ def _sort_key(sort_field, line):
         return _first_priority_token(line)
     raise ValueError("unsupported sort field {!r} (expected 'date' or 'priority')".format(sort_field))
 
-def _sort_rows(args, rows, sort_field, reverse):
+def _sort_rows(args, rows, sort_field, reverse, err=None):
     """Order (index, line) rows for display only; the file is not written.
 
     ADR-0004: rows keep their TRUE Index line number, so sorted output is
@@ -892,7 +926,7 @@ def _sort_rows(args, rows, sort_field, reverse):
             # No key: --reverse alone means reversed Index order.
             ordered.reverse()
         _trace(args, "list: {} rows in Index order{}".format(
-            len(ordered), " (reversed)" if reverse else ""))
+            len(ordered), " (reversed)" if reverse else ""), err=err)
         return ordered
     sortable = []
     bucket = []
@@ -904,24 +938,25 @@ def _sort_rows(args, rows, sort_field, reverse):
             sortable.append((key, index, line))
     sortable.sort(key=lambda row: row[0], reverse=reverse)
     _trace(args, "list: sorted {} rows by {}{}, {} bucketed last".format(
-        len(rows), sort_field, " (reversed)" if reverse else "", len(bucket)))
+        len(rows), sort_field, " (reversed)" if reverse else "", len(bucket)), err=err)
     return [(index, line) for _key, index, line in sortable] + bucket
 
-def cmd_list(args, store=None):
+def cmd_list(args, store=None, out=None, err=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
     ensure_environment(store)
     target_file = store.done_path if args.closed else store.todo_path
     status_label = "Closed" if args.closed else "Open"
 
     if args.priority_filter is not None:
-        # Parsed BEFORE reading rows: a bad spec fails loudly (exit 1),
-        # never as an empty list (ADR-0005).
+        # Parsed BEFORE reading rows: a bad spec fails loudly (TodoError ->
+        # exit 1), never as an empty list (ADR-0005).
         if args.closed:
             bounds = _closed_priority_filter_bounds(args.priority_filter)
-            _trace(args, "list: --closed exact priority filter {}".format(bounds[0]))
+            _trace(args, "list: --closed exact priority filter {}".format(bounds[0]), err=err)
         else:
             bounds = _parse_priority_filter(args.priority_filter)
-            _trace(args, "list: priority filter {}..{}".format(bounds[0], bounds[1]))
+            _trace(args, "list: priority filter {}..{}".format(bounds[0], bounds[1]), err=err)
     else:
         bounds = None
 
@@ -938,12 +973,13 @@ def cmd_list(args, store=None):
         elif bounds and not _matches_priority_filter(_first_priority_token(line), bounds):
             continue
         rows.append((idx, line))
-    rows = _sort_rows(args, rows, args.sort, args.reverse)
+    rows = _sort_rows(args, rows, args.sort, args.reverse, err=err)
 
-    print("\n--- {} Issues ({}) ---\n".format(status_label, target_file))
+    _print_encoded("\n--- {} Issues ({}) ---\n".format(status_label, target_file),
+                   stream=out)
     for idx, line in rows:
-        print("{:2d}: {}".format(idx, line))
-    print("")
+        _print_encoded("{:2d}: {}".format(idx, line), stream=out)
+    _print_encoded("", stream=out)
 
 def find_line_by_hash(filepath, target_hash):
     if not os.path.exists(filepath):
@@ -953,54 +989,57 @@ def find_line_by_hash(filepath, target_hash):
             return line.strip()
     return None
 
-def cmd_show(args, store=None):
+def cmd_show(args, store=None, out=None, err=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
     ensure_environment(store)
-    full_hash = resolve_identifier(args, args.identifier, store)
+    full_hash = resolve_identifier(args, args.identifier, store, out=out, err=err)
     issue_dir = os.path.join(store.issues_dir, full_hash)
 
     # Locate index line in todo.txt or done.txt
     index_line = find_line_by_hash(store.todo_path, full_hash) or find_line_by_hash(store.done_path, full_hash)
 
-    print("==================================================")
-    print("Issue Hash : {}".format(full_hash))
+    _print_encoded("==================================================", stream=out)
+    _print_encoded("Issue Hash : {}".format(full_hash), stream=out)
     # Explicit Hash Form (ADR-0002): copy/paste target for other commands.
-    print("Hash Token : hash:{}".format(full_hash))
+    _print_encoded("Hash Token : hash:{}".format(full_hash), stream=out)
     if index_line:
-        print("Index Line : {}".format(index_line))
-    print("==================================================")
+        _print_encoded("Index Line : {}".format(index_line), stream=out)
+    _print_encoded("==================================================", stream=out)
 
     if os.path.exists(issue_dir):
         issue_md_path = os.path.join(issue_dir, 'issue.md')
         if os.path.exists(issue_md_path):
-            print("\n--- Description ---")
+            _print_encoded("\n--- Description ---", stream=out)
             # Display-only lossless read (see _read_text_display):
             # a legacy non-UTF-8 issue.md must not blank the page.
-            print(_read_text_display(issue_md_path).strip())
+            _print_encoded(_read_text_display(issue_md_path).strip(), stream=out)
 
         comments_dir = os.path.join(issue_dir, 'comments')
         comment_files = sorted(glob.glob(os.path.join(comments_dir, '*.md')))
         if comment_files:
-            print("\n--- Comments ---")
+            _print_encoded("\n--- Comments ---", stream=out)
             for cf in comment_files:
                 c_name = os.path.splitext(os.path.basename(cf))[0]
-                print("\n[{}]".format(c_name))
+                _print_encoded("\n[{}]".format(c_name), stream=out)
                 # Comments are byte-faithful by design (stdin bodies
                 # may be arbitrary bytes): display losslessly only.
-                print(_read_text_display(cf).strip())
+                _print_encoded(_read_text_display(cf).strip(), stream=out)
 
         attachments_dir = os.path.join(issue_dir, 'attachments')
         attachments = os.listdir(attachments_dir) if os.path.isdir(attachments_dir) else []
         if attachments:
-            print("\n--- Attachments ---")
+            _print_encoded("\n--- Attachments ---", stream=out)
             for att in attachments:
-                print("  - {}".format(att))
-    print("\n==================================================")
+                _print_encoded("  - {}".format(att), stream=out)
+    _print_encoded("\n==================================================", stream=out)
 
 DASH_MARKER = '-'
 
-def cmd_comment(args, store=None):
+def cmd_comment(args, store=None, out=None, err=None, in_=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
+    stdin = sys.stdin if in_ is None else in_
     ensure_environment(store)
     # nargs='+' means shell word-splitting (e.g. `cat f` unquoted) shows
     # up here as a list instead of an argparse usage error (hash:d2b6b1cf
@@ -1021,25 +1060,27 @@ def cmd_comment(args, store=None):
                              "or pipe it via '-'; joining extras is deferred "
                              "(hash:6e4084b4)".format(len(args.text)))
     args.text = args.text[0]
-    full_hash = resolve_identifier(args, args.identifier, store)
+    full_hash = resolve_identifier(args, args.identifier, store, out=out, err=err)
 
     # Dash Marker (docs/plans/comment-stdin.md): '-' as the text arg
     # means read the comment body from Standard Input. Conflict check
     # BEFORE any side effect: no comment file is created on failure.
-    stdin_piped = not sys.stdin.isatty()
+    # ADR-0022: `stdin` comes from the in_ parameter (default sys.stdin),
+    # never the process-global object directly.
+    stdin_piped = not stdin.isatty()
     if stdin_piped and args.text not in (None, DASH_MARKER):
         _fail("both a text argument ('{}') and piped stdin given; give "
               "one or the other".format(args.text))
     if args.text == DASH_MARKER:
         # Fail fast rather than block on a TTY stdin (e.g. interactive
         # shell with no pipe).
-        if sys.stdin.isatty():
+        if stdin.isatty():
             _fail("Dash Marker '-' given but stdin is a terminal; pipe "
                   "the comment body, e.g. cat file | todo.py comment "
                   "<id> -")
         # Read bytes, write binary: byte fidelity, no text-mode
         # translation, no encoding validation. Empty stdin is an error.
-        data = read_stdin_bytes()
+        data = read_stdin_bytes(stdin)
         if not data:
             _fail("no stdin content (Dash Marker '-' expects a piped body)")
         body = data
@@ -1059,17 +1100,20 @@ def cmd_comment(args, store=None):
     with open(comment_path, 'wb') as f:
         f.write(body)
 
-    print("Added comment to {} as {}".format(full_hash, comment_filename))
+    _print_encoded("Added comment to {} as {}".format(full_hash, comment_filename),
+                   stream=out)
 
-def _warn_renumbered(lines_before, n):
+def _warn_renumbered(lines_before, n, out=None):
     # Closing removes a line, so every later Index line number shifts up
     # by one. Warn once, only when the shift actually happened (closing
     # the last line renumbers nothing). ADR-0004 amendment.
     if n <= len(lines_before) - 1:
-        print("Note: {} open line(s) renumbered (later line numbers shifted up by one).".format(len(lines_before) - n))
+        _print_encoded("Note: {} open line(s) renumbered (later line numbers shifted up by one).".format(len(lines_before) - n),
+                       stream=sys.stdout if out is None else out)
 
-def cmd_close(args, store=None):
+def cmd_close(args, store=None, out=None, err=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
     ensure_environment(store)
     # Close-only exception for no-hash manual lines (ADR-0002): resolve
     # by line number first; if the line has no hash: token, mint a hash
@@ -1084,11 +1128,13 @@ def cmd_close(args, store=None):
         new_todo_lines = lines[:n - 1] + lines[n:]
         _write_lines_bytes(store.todo_path, new_todo_lines)
         append_done_line(minted, store)
-        _trace(args, "close: minted hash {} for no-hash line {}".format(full_hash, n))
-        print("Closed and archived issue [{}] (hash minted at close)".format(full_hash))
-        _warn_renumbered(lines, n)
+        _trace(args, "close: minted hash {} for no-hash line {}".format(full_hash, n),
+               err=err)
+        _print_encoded("Closed and archived issue [{}] (hash minted at close)".format(full_hash),
+                       stream=out)
+        _warn_renumbered(lines, n, out=out)
         return
-    full_hash = resolve_identifier(args, args.identifier, store)
+    full_hash = resolve_identifier(args, args.identifier, store, out=out, err=err)
 
     # Read todo.txt, find line, remove, and append to done.txt with 'x YYYY-MM-DD'
     lines = _read_text_lines(store.todo_path)
@@ -1107,15 +1153,15 @@ def cmd_close(args, store=None):
             new_todo_lines.append(line)
 
     if not matched_line:
-        _print_encoded("Error: Issue hash '{}' not found in active {} (might already be closed).".format(full_hash, store.todo_path), stream=sys.stderr)
-        sys.exit(1)
+        _fail("Issue hash '{}' not found in active {} (might already be closed).".format(
+            full_hash, store.todo_path))
 
     _write_lines_bytes(store.todo_path, new_todo_lines)
 
     append_done_line(matched_line, store)
 
-    print("Closed and archived issue [{}]".format(full_hash))
-    _warn_renumbered(lines, matched_line_no)
+    _print_encoded("Closed and archived issue [{}]".format(full_hash), stream=out)
+    _warn_renumbered(lines, matched_line_no, out=out)
 
 # ---------------------------------------------------------------------------
 # Mint: bestow a hash on Unhashed Lines (hand-written Index lines)
@@ -1152,7 +1198,7 @@ def _unhashed_line_numbers(lines):
     return [n for n, line in enumerate(lines, 1)
             if line.strip() and not _hash_of_line(line)]
 
-def _mint_targets(args, lines, store):
+def _mint_targets(args, lines, store, err=None):
     """Return the 1-based line numbers to mint (ADR-0003)."""
     if args.identifier is None:
         return _unhashed_line_numbers(lines)
@@ -1167,7 +1213,7 @@ def _mint_targets(args, lines, store):
             if existing:
                 _fail("line {} in {} already has hash:{}".format(token, store.todo_path, existing))
             return [n]
-        _trace(args, "hash: line {} out of range; trying title".format(token))
+        _trace(args, "hash: line {} out of range; trying title".format(token), err=err)
     matches = [(n, line) for n, line in enumerate(lines, 1)
                if line.strip() and not _hash_of_line(line)
                and token.lower() in _title_from_line(line.strip()).lower()]
@@ -1178,13 +1224,15 @@ def _mint_targets(args, lines, store):
                                     for _n, l in matches])
     return [matches[0][0]]
 
-def cmd_hash(args, store=None):
+def cmd_hash(args, store=None, out=None, err=None):
     store = _get_store(store)
+    out, err = _resolve_streams(out, err)
     ensure_environment(store)
     lines = _read_raw_lines(store.todo_path)
-    targets = _mint_targets(args, lines, store)
+    targets = _mint_targets(args, lines, store, err=err)
     if not targets:
-        print("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path))
+        _print_encoded("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path),
+                       stream=out)
         return
     taken = _all_hash_tokens(store)
     minted = []
@@ -1197,14 +1245,15 @@ def cmd_hash(args, store=None):
         taken.add(new_hash)
         lines[n - 1] = "{} hash:{}{}".format(body, new_hash, eol)
         minted.append((n, new_hash, title))
-        _trace(args, "hash: line {} -> {}".format(n, new_hash))
+        _trace(args, "hash: line {} -> {}".format(n, new_hash), err=err)
     if not minted:
-        print("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path))
+        _print_encoded("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path),
+                       stream=out)
         return
     _write_raw_lines(store.todo_path, lines)
     for n, new_hash, title in minted:
-        print("line {}: hash:{} <- {}".format(n, new_hash, title))
-    print("Minted {} hash(es) in {}".format(len(minted), store.todo_path))
+        _print_encoded("line {}: hash:{} <- {}".format(n, new_hash, title), stream=out)
+    _print_encoded("Minted {} hash(es) in {}".format(len(minted), store.todo_path), stream=out)
 
 def _which(program):
     # shutil.which is Python 3 only; minimal stdlib equivalent for py2/3.
@@ -1244,7 +1293,8 @@ def _editor_launch_disabled():
     # No value parsing: '0' or 'false' also suppress; unset to re-enable.
     return bool(os.environ.get('TODO_NO_EDITOR'))
 
-def cmd_edit(args, store=None):
+def cmd_edit(args, store=None, out=None, err=None):
+    out, err = _resolve_streams(out, err)
     # Checked BEFORE any side effect: a suppressed launch must not create
     # a Details Directory or a bootstrap issue.md.
     if _editor_launch_disabled():
@@ -1252,7 +1302,7 @@ def cmd_edit(args, store=None):
               " (unset it to launch an editor)")
     store = _get_store(store)
     ensure_environment(store)
-    full_hash = resolve_identifier(args, args.identifier, store)
+    full_hash = resolve_identifier(args, args.identifier, store, out=out, err=err)
     # Bootstrap: a description-less issue has no Details Directory yet;
     # editing is exactly when the description gets written.
     issue_dir = _ensure_issue_dir(full_hash, store)
@@ -1266,14 +1316,13 @@ def cmd_edit(args, store=None):
     editor = _find_editor()
     if not editor:
         _fail("no editor found; set $EDITOR or $VISUAL (e.g. export EDITOR=vim)")
-    _trace(args, "edit: launching editor '{}' on {}".format(editor, issue_md_path))
+    _trace(args, "edit: launching editor '{}' on {}".format(editor, issue_md_path), err=err)
     # TODO: EDITOR values containing arguments (e.g. "code -w") are not
     # supported; the whole value is used as the executable name.
     try:
         subprocess.call([editor, issue_md_path])
     except OSError as e:
-        _print_encoded("Error launching editor '{}': {}".format(editor, e), stream=sys.stderr)
-        sys.exit(1)
+        _fail("launching editor '{}': {}".format(editor, e))
 
 def main():
     parser = argparse.ArgumentParser(description="Local Repository Issue & Bug Tracker (todo.txt + flat files)")
@@ -1375,22 +1424,28 @@ def main():
     # before any command touches the store.
     store = resolve_store(dir_value=args.dir, file_value=args.file)
 
-    if args.command == 'add':
-        cmd_add(args, store)
-    elif args.command == 'list':
-        cmd_list(args, store)
-    elif args.command == 'show':
-        cmd_show(args, store)
-    elif args.command == 'comment':
-        cmd_comment(args, store)
-    elif args.command == 'close':
-        cmd_close(args, store)
-    elif args.command == 'edit':
-        cmd_edit(args, store)
-    elif args.command == 'hash':
-        cmd_hash(args, store)
-    else:
-        parser.print_help()
+    # ADR-0022: cmd_* raise TodoError instead of sys.exit(1); the CLI
+    # boundary prints the error and exits 1 (byte-identical to before).
+    try:
+        if args.command == 'add':
+            cmd_add(args, store)
+        elif args.command == 'list':
+            cmd_list(args, store)
+        elif args.command == 'show':
+            cmd_show(args, store)
+        elif args.command == 'comment':
+            cmd_comment(args, store)
+        elif args.command == 'close':
+            cmd_close(args, store)
+        elif args.command == 'edit':
+            cmd_edit(args, store)
+        elif args.command == 'hash':
+            cmd_hash(args, store)
+        else:
+            parser.print_help()
+    except TodoError as e:
+        _print_encoded(e.msg, stream=sys.stderr)
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()
