@@ -9,13 +9,12 @@ from __future__ import print_function, unicode_literals
 
 import argparse
 import os
-import shutil
 import sys
-import tempfile
 import unittest
 
 import todo
 import todo_webui
+from test_helpers import StoreTestCase
 
 
 def _ns(**kw):
@@ -49,22 +48,26 @@ def _call(environ, app=None):
     return captured['status'], captured['headers'], b''.join(body)
 
 
-class TestWebUI(unittest.TestCase):
+class TestWebUI(StoreTestCase):
+    # StoreTestCase: tempdir todo.Store + cleared TODO_TRACKER_DIR/TODO_FILE
+    # (ADR-0021), so the suite never writes into a real store.
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
+        # The module-level `application` resolved env at import time; point
+        # it at this test's tempdir Store (restored in tearDown).
+        self._old_application = todo_webui.application
+        todo_webui.application = todo_webui.make_app(store=self.store)
 
     def tearDown(self):
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        todo_webui.application = self._old_application
+        StoreTestCase.tearDown(self)
 
     def _add(self, title, description=None):
         args = _ns(title=title, description=description,
                    priority=None, project=None, context=None)
-        todo.cmd_add(args)
-        with open(todo.TODO_FILE, 'r') as f:
+        todo.cmd_add(args, self.store)
+        with open(self.store.todo_path, 'r') as f:
             lines = [l.strip() for l in f if l.strip()]
         return todo._hash_of_line(lines[-1])
 
@@ -95,7 +98,7 @@ class TestWebUI(unittest.TestCase):
                                'footer should be near bottom of page')
 
     def test_list_page_unhashed_line_plain_text(self):
-        with open(todo.TODO_FILE, 'a') as f:
+        with open(self.store.todo_path, 'a') as f:
             f.write('hand written line without hash <a b>\n')
         status, headers, body = _call(_environ('/'))
         text = body.decode('utf-8')
@@ -105,8 +108,8 @@ class TestWebUI(unittest.TestCase):
 
     def test_show_page_renders_description_comments_attachments(self):
         h = self._add('shown issue', description='body text')
-        todo.cmd_comment(_ns(identifier=h, text='a comment', verbose=False))
-        att_dir = os.path.join(todo.ISSUES_DIR, h, 'attachments')
+        todo.cmd_comment(_ns(identifier=h, text='a comment', verbose=False), self.store)
+        att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         with open(os.path.join(att_dir, 'log.txt'), 'wb') as f:
             f.write(b'\x00\x01binary')
@@ -125,7 +128,7 @@ class TestWebUI(unittest.TestCase):
         # Show pages tag markdown blocks for the bootstrap and reference the
         # vendored markdown-it + bootstrap (ADR-0008).
         h = self._add('md issue', description='**bold** text')
-        todo.cmd_comment(_ns(identifier=h, text='plain comment', verbose=False))
+        todo.cmd_comment(_ns(identifier=h, text='plain comment', verbose=False), self.store)
         status, headers, body = _call(_environ('/show/' + h))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
@@ -192,7 +195,7 @@ class TestWebUI(unittest.TestCase):
         # done.txt is listed under a collapsed <details> with the same
         # grammar (ADR-0010).
         h = self._add('doomed issue')
-        todo.cmd_close(_ns(identifier=h, verbose=False))
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
         status, headers, body = _call(_environ('/'))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
@@ -225,7 +228,7 @@ class TestWebUI(unittest.TestCase):
         # (clicking it must not navigate to the show page).
         self.assertIn('</a><span class="copy-btn"', text)
         # Unhashed lines have no copy button.
-        with open(todo.TODO_FILE, 'a') as f:
+        with open(self.store.todo_path, 'a') as f:
             f.write('\nhand-written line without a hash token\n')
         status, headers, body = _call(_environ('/'))
         text = body.decode('utf-8')
@@ -238,7 +241,7 @@ class TestWebUI(unittest.TestCase):
         # done.txt rows get a copy button too (closed issues reachable
         # by hash).
         h = self._add('doomed issue')
-        todo.cmd_close(_ns(identifier=h, verbose=False))
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
         status, headers, body = _call(_environ('/'))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
@@ -313,7 +316,7 @@ class TestWebUI(unittest.TestCase):
     def test_index_done_table_has_sortable_headers(self):
         # ADR-0020: the closed table has its own sortable headers.
         h = self._add('doomed sort issue')
-        todo.cmd_close(_ns(identifier=h, verbose=False))
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
         status, headers, body = _call(_environ('/'))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
@@ -420,7 +423,7 @@ class TestWebUI(unittest.TestCase):
 
     def test_show_page_closed_badge(self):
         h = self._add('closing issue', description='will close')
-        todo.cmd_close(_ns(identifier=h, verbose=False))
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
         status, headers, body = _call(_environ('/show/' + h))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
@@ -433,16 +436,30 @@ class TestWebUI(unittest.TestCase):
         self.assertEqual(status, '200 OK')
         self.assertIn('prefix issue', body.decode('utf-8'))
 
-    def test_show_page_ambiguous_prefix_404(self):
-        h1 = self._add('alpha issue', description='x')
-        h2 = self._add('bravo issue', description='x')
-        # Find a shared prefix that is ambiguous between the two hashes.
+    def _ambiguous_prefix(self, h1, h2):
+        # Shared prefix of two hashes, or skip when none is ambiguous.
         i = 0
         while i < min(len(h1), len(h2)) and h1[i] == h2[i]:
             i += 1
         if i == 0:
             self.skipTest('hashes share no common prefix (no ambiguity possible)')
         prefix = h1[:i]
+        # ADR-0002: an all-digit token that is an in-range Index line
+        # number resolves as a LINE NUMBER first, so it is not an
+        # ambiguous hash prefix. Time-seeded hashes occasionally share a
+        # digit-only prefix (hash:0f8509d8): skip instead of flaking.
+        if todo.DIGITS_RE.match(prefix):
+            with open(self.store.todo_path, 'r') as f:
+                line_count = len(f.readlines())
+            if 1 <= int(prefix) <= line_count:
+                self.skipTest('shared prefix {!r} is an in-range line number '
+                              '(ADR-0002 line-number dispatch wins)'.format(prefix))
+        return prefix
+
+    def test_show_page_ambiguous_prefix_404(self):
+        h1 = self._add('alpha issue', description='x')
+        h2 = self._add('bravo issue', description='x')
+        prefix = self._ambiguous_prefix(h1, h2)
         status, headers, body = _call(_environ('/show/' + prefix))
         self.assertEqual(status, '404 Not Found')
         self.assertIn('Ambiguous', body.decode('utf-8'))
@@ -467,12 +484,8 @@ class TestWebUI(unittest.TestCase):
         # Same py2 capture bug on the ambiguity path (two printed lines).
         h1 = self._add('alpha issue', description='x')
         h2 = self._add('bravo issue', description='x')
-        i = 0
-        while i < min(len(h1), len(h2)) and h1[i] == h2[i]:
-            i += 1
-        if i == 0:
-            self.skipTest('hashes share no common prefix (no ambiguity possible)')
-        status, headers, body = _call(_environ('/show/' + h1[:i]))
+        prefix = self._ambiguous_prefix(h1, h2)
+        status, headers, body = _call(_environ('/show/' + prefix))
         self.assertEqual(status, '404 Not Found')
         self.assertIn('Ambiguous', body.decode('utf-8'))
 
@@ -495,14 +508,14 @@ class TestWebUI(unittest.TestCase):
 
     def test_show_by_line_closed_issue_not_resolvable(self):
         h = self._add('closed line issue', description='x')
-        todo.cmd_close(_ns(identifier=h, verbose=False))
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
         status, headers, body = _call(_environ('/show', query='line=1'))
         self.assertEqual(status, '404 Not Found')
         self.assertIn('out of range', body.decode('utf-8'))
 
     def test_attachment_serving_bytes(self):
         h = self._add('att issue', description='x')
-        att_dir = os.path.join(todo.ISSUES_DIR, h, 'attachments')
+        att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         with open(os.path.join(att_dir, 'data.bin'), 'wb') as f:
             f.write(b'\x00\x01\x02')
@@ -514,7 +527,7 @@ class TestWebUI(unittest.TestCase):
 
     def test_attachment_traversal_rejected(self):
         h = self._add('trav issue', description='x')
-        att_dir = os.path.join(todo.ISSUES_DIR, h, 'attachments')
+        att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         with open(os.path.join(att_dir, 'ok.txt'), 'wb') as f:
             f.write(b'ok')
@@ -526,7 +539,7 @@ class TestWebUI(unittest.TestCase):
 
     def test_attachment_missing_404(self):
         h = self._add('noatt issue', description='x')
-        att_dir = os.path.join(todo.ISSUES_DIR, h, 'attachments')
+        att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         status, headers, body = _call(
             _environ('/show/{}/attachments/nope.txt'.format(h)))
@@ -591,103 +604,70 @@ class TestWebUI(unittest.TestCase):
 # hash:272dcbb2: make_app() factory for embedding in another WSGI app
 # ----------------------------------------------------------------------
 
-class _RecordingLock(object):
-    # Lock-like stand-in: records acquire/release, delegates to an RLock.
-    def __init__(self):
-        self.events = []
-        self._inner = todo_webui.DEFAULT_LOCK
-
-    def acquire(self, *a, **kw):
-        self.events.append('acquire')
-        return self._inner.acquire(*a, **kw)
-
-    def release(self):
-        self.events.append('release')
-        return self._inner.release()
-
-    def __enter__(self):
-        self.acquire()
-        return self
-
-    def __exit__(self, *exc):
-        self.release()
-        return False
-
-
-class TestMakeApp(unittest.TestCase):
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
-        self._old = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
-        self._old_env = (os.environ.get('TODO_TRACKER_DIR'),
-                         os.environ.get('TODO_FILE'))
-        os.environ.pop('TODO_TRACKER_DIR', None)
-        os.environ.pop('TODO_FILE', None)
-        self.store = os.path.join(self.test_dir, 'store')
-        os.makedirs(self.store)
-
-    def tearDown(self):
-        todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = self._old
-        for name, value in (('TODO_TRACKER_DIR', self._old_env[0]),
-                            ('TODO_FILE', self._old_env[1])):
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+class TestMakeApp(StoreTestCase):
+    # StoreTestCase: tempdir todo.Store at self.store (absolute paths).
 
     def _add_in_store(self, title):
-        # Add an issue into self.store without relying on cwd: pin the
-        # store through todo.apply_store, then restore.
-        saved = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
-        try:
-            todo.apply_store(dir_value=self.store)
-            todo.cmd_add(_ns(title=title, description='body text',
-                             priority=None, project=None, context=None))
-            with open(todo.TODO_FILE, 'r') as f:
-                lines = [l.strip() for l in f if l.strip()]
-            return todo._hash_of_line(lines[-1])
-        finally:
-            todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = saved
+        # Add an issue into self.store (no cwd, no globals; ADR-0021).
+        todo.cmd_add(_ns(title=title, description='body text',
+                         priority=None, project=None, context=None),
+                     self.store)
+        with open(self.store.todo_path, 'r') as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return todo._hash_of_line(lines[-1])
 
     def _environ_with_prefix(self, prefix, path='/', method='GET', query=''):
         env = _environ(path, method=method, query=query)
         env['SCRIPT_NAME'] = prefix
         return env
 
-    def test_store_pinned_per_request_and_restored(self):
-        # The factory pins its own store; cwd (and the todo globals) must
-        # not decide which store is read.
+    def test_store_pinned_for_app_lifetime(self):
+        # The factory binds its own Store; cwd and env must not decide
+        # which store is read, and requests must not touch env/cwd.
         h = self._add_in_store('pinned store issue')
-        before = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
         app = todo_webui.make_app(store=self.store)
+        self.assertEqual(app.store, self.store)
+        os.chdir(os.path.dirname(self.test_dir))
         status, headers, body = _call(_environ('/'), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('pinned store issue', body.decode('utf-8'))
         status, headers, body = _call(_environ('/show/' + h), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('body text', body.decode('utf-8'))
-        # Globals restored after each request (shared todo module).
-        self.assertEqual((todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR),
-                         before)
 
-    def test_store_dict_form(self):
-        # store={'dir': ..., 'file': ...} maps to apply_store kwargs.
-        self._add_in_store('dict store issue')
-        app = todo_webui.make_app(
-            store={'dir': self.store, 'file': 'todo.txt'})
-        status, headers, body = _call(_environ('/'), app=app)
-        self.assertEqual(status, '200 OK')
-        self.assertIn('dict store issue', body.decode('utf-8'))
+    def test_store_accepts_path_and_dict(self):
+        # make_app(store=path) and store={'dir':..,'file':..} resolve via
+        # todo.resolve_store at make_app time.
+        h = self._add_in_store('dict store issue')
+        app_path = todo_webui.make_app(store=self.test_dir)
+        self.assertEqual(app_path.store, self.store)
+        app_dict = todo_webui.make_app(
+            store={'dir': self.test_dir, 'file': 'todo.txt'})
+        self.assertEqual(app_dict.store, self.store)
+        for app in (app_path, app_dict):
+            status, headers, body = _call(_environ('/'), app=app)
+            self.assertEqual(status, '200 OK')
+            self.assertIn('dict store issue', body.decode('utf-8'))
+
+    def test_store_none_resolves_env_at_make_app_time(self):
+        # store=None resolves TODO_TRACKER_DIR/TODO_FILE at make_app time;
+        # later env changes do not move an already-built app.
+        env_store = os.path.join(self.test_dir, 'envstore')
+        os.environ['TODO_TRACKER_DIR'] = env_store
+        try:
+            app = todo_webui.make_app()
+        finally:
+            os.environ.pop('TODO_TRACKER_DIR', None)
+        self.assertEqual(app.store,
+                         todo.resolve_store(dir_value=env_store))
+        self.assertEqual(app.store.todo_path,
+                         os.path.join(env_store, 'todo.txt'))
 
     def test_links_prefixed_from_script_name(self):
         # Mounted at /tracker/: every generated link and asset URL carries
         # the prefix, so the browser stays inside the mount point.
         h = self._add_in_store('prefixed issue')
-        att_dir = os.path.join(self.store, '.issues', h, 'attachments')
+        att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         with open(os.path.join(att_dir, 'log.txt'), 'wb') as f:
             f.write(b'x')
@@ -734,23 +714,12 @@ class TestMakeApp(unittest.TestCase):
         self.assertIn('href="/tracker/show/', text)
         self.assertNotIn('href="/tracker//show/', text)
 
-    def test_requests_serialized_through_caller_lock(self):
-        self._add_in_store('locked issue')
-        lock = _RecordingLock()
-        app = todo_webui.make_app(store=self.store, lock=lock)
-        status, headers, body = _call(_environ('/'), app=app)
-        self.assertEqual(status, '200 OK')
-        self.assertEqual(lock.events, ['acquire', 'release'])
-        # The lock is released even when dispatch raises.
-        def boom(*a):
-            raise RuntimeError('boom')
-        app_bad = todo_webui.make_app(store=self.store, lock=lock,
-                                      todo_module=todo)
-        app_bad.todo = boom
-        status, headers, body = _call(_environ('/'), app=app_bad)
-        self.assertEqual(status, '500 Internal Server Error')
-        self.assertEqual(lock.events, ['acquire', 'release',
-                                       'acquire', 'release'])
+    def test_no_lock_parameter(self):
+        # ADR-0021: the store globals the lock guarded are gone; make_app
+        # no longer accepts lock= and the module exposes no DEFAULT_LOCK.
+        self.assertFalse(hasattr(todo_webui, 'DEFAULT_LOCK'))
+        with self.assertRaises(TypeError):
+            todo_webui.make_app(store=self.store, lock=object())
 
     def test_assets_bootstrap_only_script_set(self):
         # assets='bootstrap': webui.js alone on every page; no markdown-it
@@ -789,6 +758,8 @@ class TestMakeApp(unittest.TestCase):
         calls = []
 
         class _Proxy(object):
+            Store = todo.Store
+
             def __getattr__(self, name):
                 calls.append(name)
                 return getattr(todo, name)
@@ -797,14 +768,12 @@ class TestMakeApp(unittest.TestCase):
         status, headers, body = _call(_environ('/'), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('module issue', body.decode('utf-8'))
-        self.assertIn('apply_store', calls)
-        self.assertIn('TODO_FILE', calls)
+        self.assertIn('resolve_store', calls)
+        self.assertIn('_hash_of_line', calls)
 
     def test_bad_arguments_fail_fast(self):
         with self.assertRaises(AssertionError):
             todo_webui.make_app(todo_module=object())
-        with self.assertRaises(AssertionError):
-            todo_webui.make_app(lock=object())
         with self.assertRaises(AssertionError):
             todo_webui.make_app(assets='nope')
         with self.assertRaises(AssertionError):
@@ -822,65 +791,46 @@ class TestMakeApp(unittest.TestCase):
 # ADR-0017: configurable store location (--dir / --file, env vars)
 # ----------------------------------------------------------------------
 
-class TestStoreLocation(unittest.TestCase):
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
-        self._old = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
-        self._old_env = (os.environ.get('TODO_TRACKER_DIR'),
-                         os.environ.get('TODO_FILE'))
-        os.environ.pop('TODO_TRACKER_DIR', None)
-        os.environ.pop('TODO_FILE', None)
-
-    def tearDown(self):
-        todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = self._old
-        for name, value in (('TODO_TRACKER_DIR', self._old_env[0]),
-                            ('TODO_FILE', self._old_env[1])):
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+class TestStoreLocation(StoreTestCase):
+    # StoreTestCase clears TODO_TRACKER_DIR/TODO_FILE and provides self.store.
 
     def test_main_applies_store_flags(self):
         # main() would block on serve_forever; instead call the same
         # precedence helper the CLI path uses, then hit the WSGI app.
         store = os.path.join(self.test_dir, 'store')
-        todo.apply_store(dir_value=store)
+        s = todo.resolve_store(dir_value=store)
         args = _ns(title='relocated issue', description=None,
                    priority=None, project=None, context=None)
-        todo.cmd_add(args)
-        with open(todo.TODO_FILE, 'r') as f:
+        todo.cmd_add(args, s)
+        with open(s.todo_path, 'r') as f:
             lines = [l.strip() for l in f if l.strip()]
         h = todo._hash_of_line(lines[-1])
         self.assertTrue(os.path.exists(os.path.join(store, 'todo.txt')))
-        # The web UI resolves through the constants, so it sees the store
-        # the same way main() would have set it up.
-        status, headers, body = _call(_environ('/'))
+        # make_app(store=s) reads the same Store main() resolved.
+        app = todo_webui.make_app(store=s)
+        status, headers, body = _call(_environ('/'), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('relocated issue', body.decode('utf-8'))
-        status, headers, body = _call(_environ('/show/' + h))
+        status, headers, body = _call(_environ('/show/' + h), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('relocated issue', body.decode('utf-8'))
 
     def test_file_full_path_bundle(self):
         store = os.path.join(self.test_dir, 'store')
-        todo.apply_store(file_value=os.path.join(store, 'issues.txt'))
+        s = todo.resolve_store(file_value=os.path.join(store, 'issues.txt'))
         args = _ns(title='named index issue', description=None,
                    priority=None, project=None, context=None)
-        todo.cmd_add(args)
-        with open(todo.TODO_FILE, 'r') as f:
+        todo.cmd_add(args, s)
+        with open(s.todo_path, 'r') as f:
             lines = [l.strip() for l in f if l.strip()]
         h = todo._hash_of_line(lines[-1])
         self.assertTrue(os.path.exists(os.path.join(store, 'issues.txt')))
         self.assertTrue(os.path.isdir(os.path.join(store, '.issues')))
-        status, headers, body = _call(_environ('/'))
+        app = todo_webui.make_app(store=s)
+        status, headers, body = _call(_environ('/'), app=app)
         self.assertEqual(status, '200 OK')
         self.assertIn('named index issue', body.decode('utf-8'))
-        status, headers, body = _call(_environ('/show/' + h))
+        status, headers, body = _call(_environ('/show/' + h), app=app)
         self.assertEqual(status, '200 OK')
 
 

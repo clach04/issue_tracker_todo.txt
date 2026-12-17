@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 Standard Library Unit Test Suite for Local Issue Tracker (todo.py)
-Compatible with Python 2.7+ and Python 3.x using only unittest and tempfile.
+Compatible with Python 2.7+ and Python 3.x using only unittest (tempdir
+stores come from test_helpers.StoreTestCase, ADR-0021).
 """
 from __future__ import print_function, unicode_literals
 
 import os
 import sys
 import io
-import shutil
-import tempfile
 import argparse
 import unittest
 import datetime
@@ -17,6 +16,7 @@ import re
 
 import todo
 import md2todo
+from test_helpers import StoreTestCase
 
 def _ns(**kw):
     # Construct command args with verbose OFF by default (quiet tests).
@@ -57,12 +57,10 @@ def _as_text(buf):
         return v.decode('utf-8')
     return v
 
-class TestLocalIssueTracker(unittest.TestCase):
+class TestLocalIssueTracker(StoreTestCase):
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
         # Silence all command output by default (the "noisy tests" fix).
         # Tests that assert on output do their own capture on top of this
         # and restore to these buffers afterwards.
@@ -71,12 +69,11 @@ class TestLocalIssueTracker(unittest.TestCase):
 
     def tearDown(self):
         sys.stdout, sys.stderr = self._old_out, self._old_err
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        StoreTestCase.tearDown(self)
 
     def _extract_hash_from_todo(self):
         # ADR-0004: `add` appends, so the newest issue is the LAST line.
-        with open(todo.TODO_FILE, 'r') as f:
+        with open(self.store.todo_path, 'r') as f:
             lines = [l.strip() for l in f if l.strip()]
         line = lines[-1]
         for part in line.split():
@@ -96,7 +93,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         old_out = sys.stdout
         sys.stdout = _capture_stdout()
         try:
-            todo.cmd_add(args)
+            todo.cmd_add(args, self.store)
         finally:
             sys.stdout = old_out
         return self._extract_hash_from_todo()
@@ -104,9 +101,9 @@ class TestLocalIssueTracker(unittest.TestCase):
     def test_add_issue(self):
         todo.cmd_add(_ns(title="Fix critical login bug",
                          description="Users receive a 500 error on OAuth callback.",
-                         priority="A", project="backend", context="auth"))
+                         priority="A", project="backend", context="auth"), self.store)
 
-        content = self._read(todo.TODO_FILE)
+        content = self._read(self.store.todo_path)
         self.assertIn("Fix critical login bug", content)
         self.assertIn("(A)", content)
         self.assertIn("hash:", content)
@@ -116,7 +113,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         issue_hash = self._extract_hash_from_todo()
         self.assertIsNotNone(issue_hash)
 
-        issue_dir = os.path.join(todo.ISSUES_DIR, issue_hash)
+        issue_dir = os.path.join(self.store.issues_dir, issue_hash)
         self.assertTrue(os.path.isdir(issue_dir))
         # comments/ and attachments/ are created lazily, never at add time.
         self.assertFalse(os.path.exists(os.path.join(issue_dir, 'comments')))
@@ -128,11 +125,11 @@ class TestLocalIssueTracker(unittest.TestCase):
 
     def test_add_without_description_creates_no_dir(self):
         issue_hash = self._add("Stub only issue")
-        issue_dir = os.path.join(todo.ISSUES_DIR, issue_hash)
+        issue_dir = os.path.join(self.store.issues_dir, issue_hash)
         self.assertFalse(os.path.exists(issue_dir))
         # Still resolvable and listable.
         self.assertEqual(todo.resolve_identifier(_ns(identifier="hash:"+issue_hash, verbose=False),
-                                                 "hash:"+issue_hash), issue_hash)
+                                                 "hash:"+issue_hash, self.store), issue_hash)
 
     # add: append keeps Index line numbers stable for life (ADR-0004)
     # ------------------------------------------------------------------
@@ -144,7 +141,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stdout = out
         try:
             todo.cmd_add(_ns(title=title, description=None, priority=None,
-                             project=None, context=None))
+                             project=None, context=None), self.store)
         finally:
             sys.stdout = old_out
         text = _as_text(out)
@@ -159,7 +156,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("'First issue'", out1, "add keeps the title in its output")
         h2, n2, _out2 = self._add_reported_line("Second issue")
         self.assertEqual(n2, 2, "add appends: the second issue is line 2")
-        lines = self._read_raw(todo.TODO_FILE).splitlines()
+        lines = self._read_raw(self.store.todo_path).splitlines()
         self.assertIn(h1, lines[0], "the first issue stays on line 1")
         self.assertIn(h2, lines[1], "the new issue is appended at the end")
 
@@ -172,17 +169,17 @@ class TestLocalIssueTracker(unittest.TestCase):
         # same hash afterwards: stable for life (ADR-0004).
         for number, expected in ((1, h1), (2, h2), (3, h3)):
             resolved = todo.resolve_identifier(
-                _ns(identifier=str(number), verbose=False), str(number))
+                _ns(identifier=str(number), verbose=False), str(number), self.store)
             self.assertEqual(resolved, expected,
                              "line {} must still address the same issue".format(number))
 
     def test_add_appends_to_file_without_trailing_newline(self):
         # A hand-written last line with no trailing newline must not be
         # glued onto the appended line.
-        self._write_raw(todo.TODO_FILE, "manual no newline hash:deadbeef")
+        self._write_raw(self.store.todo_path, "manual no newline hash:deadbeef")
         h, n, _out = self._add_reported_line("Appended issue")
         self.assertEqual(n, 2, "the unterminated line still occupies line 1")
-        lines = self._read_raw(todo.TODO_FILE).splitlines()
+        lines = self._read_raw(self.store.todo_path).splitlines()
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].endswith("hash:deadbeef"), "line 1 untouched")
         self.assertIn(h, lines[1])
@@ -199,7 +196,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
         err = sys.stderr
         try:
-            todo.cmd_add(args)
+            todo.cmd_add(args, self.store)
             code = 0
         except SystemExit as exc:
             code = exc.code
@@ -225,15 +222,15 @@ class TestLocalIssueTracker(unittest.TestCase):
         return err, code, calls
 
     def test_add_retries_on_hash_collision(self):
-        todo.ensure_environment()
+        todo.ensure_environment(self.store)
         # 'deadbeef' already taken in todo.txt; the collision must be
         # retried, not silently aliased.
-        self._write_raw(todo.TODO_FILE, "2026-11-06 taken hash:deadbeef\n")
+        self._write_raw(self.store.todo_path, "2026-11-06 taken hash:deadbeef\n")
         err, code, calls = self._add_with_fake_generate(
             "Fresh issue", ['deadbeef', 'deadbeef', 'feedface'])
         self.assertEqual(code, 0, "unexpected failure: {!r}".format(err))
         self.assertEqual(len(calls), 3, "expected 2 collisions + 1 free mint")
-        lines = self._read_raw(todo.TODO_FILE).splitlines()
+        lines = self._read_raw(self.store.todo_path).splitlines()
         self.assertEqual(len(lines), 2, "expected exactly one added line")
         # ADR-0004: add appends: the fixture line is 1, the new one 2.
         self.assertEqual(todo._hash_of_line(lines[1]), "feedface",
@@ -242,41 +239,41 @@ class TestLocalIssueTracker(unittest.TestCase):
                          "the existing line must be untouched")
 
     def test_add_retries_on_hash_collision_in_done_file(self):
-        todo.ensure_environment()
+        todo.ensure_environment(self.store)
         # done.txt counts too: a hash reused after closing must not alias.
-        self._write_raw(todo.DONE_FILE, "x 2026-11-06 old hash:cafebabe\n")
+        self._write_raw(self.store.done_path, "x 2026-11-06 old hash:cafebabe\n")
         err, code, calls = self._add_with_fake_generate(
             "Fresh issue", ['cafebabe', 'beefcafe'])
         self.assertEqual(code, 0, "unexpected failure: {!r}".format(err))
         self.assertEqual(len(calls), 2, "done.txt hash was not treated as taken")
-        line = self._read_raw(todo.TODO_FILE).splitlines()[0]
+        line = self._read_raw(self.store.todo_path).splitlines()[0]
         self.assertEqual(todo._hash_of_line(line), "beefcafe")
 
     def test_add_fails_loudly_after_ten_collisions(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE, "2026-11-06 taken hash:deadbeef\n")
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path, "2026-11-06 taken hash:deadbeef\n")
         err, code, calls = self._add_with_fake_generate("Doomed issue", ['deadbeef'])
         self.assertEqual(code, 1, "add must fail loudly on persistent collision")
         self.assertEqual(len(calls), todo.MINT_ATTEMPTS)
         self.assertIn("could not mint a unique hash", err)
         # Fail fast: nothing was written and no orphan details dir exists.
-        lines = self._read_raw(todo.TODO_FILE).splitlines()
+        lines = self._read_raw(self.store.todo_path).splitlines()
         self.assertEqual(lines, ["2026-11-06 taken hash:deadbeef"])
-        self.assertFalse(os.path.exists(os.path.join(todo.ISSUES_DIR, "deadbeef")),
+        self.assertFalse(os.path.exists(os.path.join(self.store.issues_dir, "deadbeef")),
                          "failed add must not leave a details directory")
 
     def test_comment_bootstraps_issue_dir(self):
         issue_hash = self._add("Lazy dir issue")
-        self.assertFalse(os.path.exists(os.path.join(todo.ISSUES_DIR, issue_hash)))
-        todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="bootstrap comment"))
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        self.assertFalse(os.path.exists(os.path.join(self.store.issues_dir, issue_hash)))
+        todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="bootstrap comment"), self.store)
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertEqual(os.listdir(comments_dir), [os.listdir(comments_dir)[0]])
         self.assertTrue(os.listdir(comments_dir)[0].endswith('.md'))
 
     def test_edit_bootstraps_issue_dir(self):
         self._add("Bootstrap edit issue")
         issue_hash = self._extract_hash_from_todo()
-        self.assertFalse(os.path.exists(os.path.join(todo.ISSUES_DIR, issue_hash)))
+        self.assertFalse(os.path.exists(os.path.join(self.store.issues_dir, issue_hash)))
         calls = []
 
         def fake_call(cmd):
@@ -286,7 +283,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         old_call = todo.subprocess.call
         todo.subprocess.call = fake_call
         try:
-            todo.cmd_edit(_ns(identifier="hash:"+issue_hash, verbose=False))
+            todo.cmd_edit(_ns(identifier="hash:"+issue_hash, verbose=False), self.store)
         finally:
             todo.subprocess.call = old_call
         self.assertEqual(len(calls), 1)
@@ -299,9 +296,9 @@ class TestLocalIssueTracker(unittest.TestCase):
         issue_hash = self._add("Refactor database connection pool", priority="B")
 
         todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                             text="Investigated connection limits; bumping pool size to 20."))
+                             text="Investigated connection limits; bumping pool size to 20."), self.store)
 
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         comment_files = os.listdir(comments_dir)
         self.assertEqual(len(comment_files), 1)
         # Seconds-precision UTC timestamp format YYYYMMDD_HHMMSS.md
@@ -346,10 +343,10 @@ class TestLocalIssueTracker(unittest.TestCase):
         issue_hash = self._add("Stdin comment issue")
         self._fake_stdin(b'piped body line one\nline two\n')
         try:
-            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"))
+            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
         finally:
             self._restore_stdin()
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         comment_files = os.listdir(comments_dir)
         self.assertEqual(len(comment_files), 1)
         # Raw bytes written as-is: no added newline, no normalization.
@@ -366,10 +363,10 @@ class TestLocalIssueTracker(unittest.TestCase):
         raw = b'\x00\x01\xfe\xff binary \xc3\xa9 tail\n'
         self._fake_stdin(raw)
         try:
-            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"))
+            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
         finally:
             self._restore_stdin()
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         comment_files = os.listdir(comments_dir)
         self.assertEqual(len(comment_files), 1)
         with open(os.path.join(comments_dir, comment_files[0]), 'rb') as f:
@@ -387,13 +384,13 @@ class TestLocalIssueTracker(unittest.TestCase):
         try:
             with self.assertRaises(AssertionError) as excinfo:
                 todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                                     text=["test", "line2"]))
+                                     text=["test", "line2"]), self.store)
         finally:
             sys.stderr = old_stderr
         self.assertIn("one text argument", str(excinfo.exception))
         self.assertIn("hash:6e4084b4", str(excinfo.exception))
         # No comment file created on failure.
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
 
     def test_comment_dash_marker_conflict_with_text_arg_fails(self):
@@ -405,7 +402,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         try:
             with self.assertRaises(SystemExit) as excinfo:
                 todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                                     text="inline text"))
+                                     text="inline text"), self.store)
         finally:
             sys.stderr = old_stderr
             self._restore_stdin()
@@ -414,7 +411,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("both a text argument", out)
         self.assertIn("piped stdin", out)
         # No comment file created on failure.
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
 
     def test_comment_dash_marker_empty_stdin_fails(self):
@@ -425,14 +422,14 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"))
+                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
         finally:
             sys.stderr = old_stderr
             self._restore_stdin()
         self.assertEqual(excinfo.exception.code, 1)
         out = _as_text(stderr)
         self.assertIn("no stdin content", out)
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
 
     def test_comment_dash_marker_tty_stdin_fails(self):
@@ -452,14 +449,14 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"))
+                todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
         finally:
             sys.stderr = old_stderr
             sys.stdin = self._old_stdin
         self.assertEqual(excinfo.exception.code, 1)
         out = _as_text(stderr)
         self.assertIn("stdin is a terminal", out)
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
 
     def test_comment_text_arg_with_piped_stdin_conflicts(self):
@@ -473,14 +470,14 @@ class TestLocalIssueTracker(unittest.TestCase):
         try:
             with self.assertRaises(SystemExit) as excinfo:
                 todo.cmd_comment(_ns(identifier="hash:"+issue_hash,
-                                     text="inline text"))
+                                     text="inline text"), self.store)
         finally:
             sys.stderr = old_stderr
             self._restore_stdin()
         self.assertEqual(excinfo.exception.code, 1)
         out = _as_text(stderr)
         self.assertIn("both a text argument", out)
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         self.assertFalse(os.path.exists(comments_dir))
 
     def test_comment_binary_stdin_bytes(self):
@@ -489,10 +486,10 @@ class TestLocalIssueTracker(unittest.TestCase):
         raw = b'\xff\xfe binary-ish bytes \x00\x01\n'
         self._fake_stdin(raw)
         try:
-            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"))
+            todo.cmd_comment(_ns(identifier="hash:"+issue_hash, text="-"), self.store)
         finally:
             self._restore_stdin()
-        comments_dir = os.path.join(todo.ISSUES_DIR, issue_hash, 'comments')
+        comments_dir = os.path.join(self.store.issues_dir, issue_hash, 'comments')
         name = os.listdir(comments_dir)[0]
         with open(os.path.join(comments_dir, name), 'rb') as f:
             self.assertEqual(f.read(), raw)
@@ -501,12 +498,12 @@ class TestLocalIssueTracker(unittest.TestCase):
         issue_hash = self._add("Update documentation for API endpoints",
                                description="Needs OpenAPI 3.0 spec update.")
 
-        todo.cmd_close(_ns(identifier="hash:"+issue_hash))
+        todo.cmd_close(_ns(identifier="hash:"+issue_hash), self.store)
 
-        todo_content = self._read(todo.TODO_FILE)
+        todo_content = self._read(self.store.todo_path)
         self.assertNotIn(issue_hash, todo_content)
 
-        done_content = self._read(todo.DONE_FILE)
+        done_content = self._read(self.store.done_path)
         self.assertIn(issue_hash, done_content)
         self.assertTrue(done_content.startswith("x "))
 
@@ -520,7 +517,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_show(show_args)
+                todo.cmd_show(show_args, self.store)
         finally:
             sys.stderr = old_stderr
         self.assertEqual(excinfo.exception.code, 1)
@@ -537,7 +534,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         old_out = sys.stdout
         sys.stdout = out
         try:
-            todo.cmd_show(_ns(identifier=identifier))
+            todo.cmd_show(_ns(identifier=identifier), self.store)
         finally:
             sys.stdout = old_out
         return _as_text(out)
@@ -550,7 +547,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("Hash Token : {}".format(token), out)
         # The printed token must round-trip through the resolver as-is.
         self.assertEqual(
-            todo.resolve_identifier(_ns(identifier=token, verbose=False), token),
+            todo.resolve_identifier(_ns(identifier=token, verbose=False), token, self.store),
             issue_hash)
 
     def test_show_prints_pasteable_hash_token_for_digit_only_hash(self):
@@ -563,7 +560,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("Hash Token : hash:12345678", out)
         self.assertEqual(
             todo.resolve_identifier(_ns(identifier="hash:12345678", verbose=False),
-                                    "hash:12345678"), "12345678")
+                                    "hash:12345678", self.store), "12345678")
 
     # ------------------------------------------------------------------
     # Identifier resolution
@@ -573,8 +570,8 @@ class TestLocalIssueTracker(unittest.TestCase):
         h1 = self._add("Alpha issue")
         h2 = self._add("Beta issue")
         # cmd_add appends (ADR-0004); Alpha is line 1, Beta is line 2.
-        self.assertEqual(todo.resolve_identifier(_ns(identifier="1", verbose=False), "1"), h1)
-        self.assertEqual(todo.resolve_identifier(_ns(identifier="2", verbose=False), "2"), h2)
+        self.assertEqual(todo.resolve_identifier(_ns(identifier="1", verbose=False), "1", self.store), h1)
+        self.assertEqual(todo.resolve_identifier(_ns(identifier="2", verbose=False), "2", self.store), h2)
 
     def test_resolve_line_number_out_of_range_falls_through(self):
         # Out-of-range all-digit token: not a line number (todo.txt is
@@ -585,13 +582,13 @@ class TestLocalIssueTracker(unittest.TestCase):
             # Bare token only reaches the hash path when not all-digits;
             # the all-digits case is covered by the explicit-hash tests.
             self.assertEqual(todo.resolve_identifier(
-                _ns(identifier="hash:" + h, verbose=False), "hash:" + h), h)
+                _ns(identifier="hash:" + h, verbose=False), "hash:" + h, self.store), h)
         stderr = _capture_stderr()
         old_stderr = sys.stderr
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99")
+                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99", self.store)
         finally:
             sys.stderr = old_stderr
         self.assertEqual(excinfo.exception.code, 1)
@@ -603,7 +600,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self._add("Unique issue title")
         h = self._extract_hash_from_todo()
         resolved = todo.resolve_identifier(_ns(identifier="hash:" + h[:4], verbose=False),
-                                           "hash:" + h[:4])
+                                           "hash:" + h[:4], self.store)
         self.assertEqual(resolved, h)
 
     def test_resolve_hex_token_prefers_hash(self):
@@ -617,19 +614,19 @@ class TestLocalIssueTracker(unittest.TestCase):
             prefix = h[:len(prefix) + 1]
         if not any(c in 'abcdef' for c in prefix):
             prefix = h  # astronomically unlikely: full hash all digits
-        resolved = todo.resolve_identifier(_ns(identifier=prefix, verbose=False), prefix)
+        resolved = todo.resolve_identifier(_ns(identifier=prefix, verbose=False), prefix, self.store)
         self.assertEqual(resolved, h)
 
     def test_resolve_title_substring(self):
         self._add("Fix the login redirection bug")
         resolved = todo.resolve_identifier(_ns(identifier="login redirection", verbose=False),
-                                           "login redirection")
+                                           "login redirection", self.store)
         self.assertEqual(resolved, self._extract_hash_from_todo())
 
     def test_resolve_title_substring_case_insensitive(self):
         self._add("Fix The LOGIN Redirection Bug")
         resolved = todo.resolve_identifier(_ns(identifier="login redirection", verbose=False),
-                                           "login redirection")
+                                           "login redirection", self.store)
         self.assertEqual(resolved, self._extract_hash_from_todo())
 
     def test_resolve_ambiguous_title_lists_matches(self):
@@ -640,7 +637,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="login", verbose=False), "login")
+                todo.resolve_identifier(_ns(identifier="login", verbose=False), "login", self.store)
         finally:
             sys.stderr = old_stderr
         self.assertEqual(excinfo.exception.code, 1)
@@ -661,7 +658,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99")
+                todo.resolve_identifier(_ns(identifier="99", verbose=False), "99", self.store)
         finally:
             sys.stderr = old_stderr
         self.assertEqual(excinfo.exception.code, 1)  # no line 99, no hash, no title
@@ -669,14 +666,14 @@ class TestLocalIssueTracker(unittest.TestCase):
         # Reachable via explicit hash form always.
         h = self._extract_hash_from_todo()
         resolved = todo.resolve_identifier(_ns(identifier="hash:" + h, verbose=False),
-                                           "hash:" + h)
+                                           "hash:" + h, self.store)
         self.assertEqual(resolved, h)
 
         # Reachable by bare token via the out-of-range fall-through.
         # '12345' is out of range (1 issue in todo.txt), so it resolves
         # as a hash prefix or title.
         bare = "12345" if todo.HEX_RE.match(h) else "99999"
-        resolved = todo.resolve_identifier(_ns(identifier=bare, verbose=False), bare)
+        resolved = todo.resolve_identifier(_ns(identifier=bare, verbose=False), bare, self.store)
         self.assertEqual(resolved, h)
         self.assertEqual(resolved, h)
 
@@ -684,15 +681,15 @@ class TestLocalIssueTracker(unittest.TestCase):
         # Deterministic fixture: a hash dir 'deadbeef' plus a todo.txt line
         # whose title also contains 'dead'. Bare hex token 'dead' must
         # resolve via hash and print the note ALWAYS (not just --verbose).
-        todo.ensure_environment()
-        os.makedirs(os.path.join(todo.ISSUES_DIR, 'deadbeef'))
-        with open(todo.TODO_FILE, 'w') as f:
+        todo.ensure_environment(self.store)
+        os.makedirs(os.path.join(self.store.issues_dir, 'deadbeef'))
+        with open(self.store.todo_path, 'w') as f:
             f.write("2026-11-06 deadbeef placeholder hash:deadbeef\n")
         out = _capture_stdout()
         old_out = sys.stdout
         sys.stdout = out
         try:
-            resolved = todo.resolve_identifier(_ns(identifier="dead", verbose=False), "dead")
+            resolved = todo.resolve_identifier(_ns(identifier="dead", verbose=False), "dead", self.store)
         finally:
             sys.stdout = old_out
         self.assertEqual(resolved, "deadbeef")
@@ -701,10 +698,10 @@ class TestLocalIssueTracker(unittest.TestCase):
     def test_resolve_blank_line_numbering_matches_list(self):
         # list numbers ALL lines including blanks; resolver must agree.
         h = self._add("Issue after blank")
-        with open(todo.TODO_FILE, 'a') as f:
+        with open(self.store.todo_path, 'a') as f:
             f.write("\n")  # blank line now occupies line 2
         self._add("Second issue")  # appended: blank stays at line 2
-        lines = self._read(todo.TODO_FILE).splitlines(True)
+        lines = self._read(self.store.todo_path).splitlines(True)
         self.assertEqual(len(lines), 3)
         # ADR-0004 (append): line 1 = "Issue after blank", line 2 = the
         # blank line (numbered by list), line 3 = "Second issue".
@@ -712,7 +709,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertEqual(lines[1].strip(), "")
         self.assertIn("Second issue", lines[2])
         # The blank line does not shift the first issue off line 1.
-        resolved = todo.resolve_identifier(_ns(identifier="1", verbose=False), "1")
+        resolved = todo.resolve_identifier(_ns(identifier="1", verbose=False), "1", self.store)
         self.assertEqual(resolved, h)
 
     # ------------------------------------------------------------------
@@ -783,7 +780,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         todo.subprocess.call = fake_call
         todo._find_editor = lambda: 'fake_editor'
         try:
-            todo.cmd_edit(_ns(identifier="hash:"+h, verbose=False))
+            todo.cmd_edit(_ns(identifier="hash:"+h, verbose=False), self.store)
         finally:
             todo.subprocess.call = old_call
             todo._find_editor = old_find
@@ -801,7 +798,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_edit(_ns(identifier="hash:"+h, verbose=False))
+                todo.cmd_edit(_ns(identifier="hash:"+h, verbose=False), self.store)
         finally:
             todo._find_editor = old_find
             sys.stderr = old_stderr
@@ -831,7 +828,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_edit(_ns(identifier=identifier, verbose=False))
+                todo.cmd_edit(_ns(identifier=identifier, verbose=False), self.store)
         finally:
             sys.stderr = old_err
         return excinfo.exception.code, _as_text(stderr)
@@ -856,7 +853,7 @@ class TestLocalIssueTracker(unittest.TestCase):
     def test_edit_launch_disabled_before_any_side_effect(self):
         # A refused edit must not bootstrap the Details Directory.
         h = self._add("Untouched issue")
-        self.assertFalse(os.path.exists(os.path.join(todo.ISSUES_DIR, h)))
+        self.assertFalse(os.path.exists(os.path.join(self.store.issues_dir, h)))
         old_env = self._with_no_editor_env('yes')
         try:
             code, err = self._edit_capturing_stderr("hash:" + h)
@@ -864,7 +861,7 @@ class TestLocalIssueTracker(unittest.TestCase):
             self._restore_no_editor_env(old_env)
         self.assertEqual(code, 1)
         self.assertIn("editor launch disabled", err)
-        self.assertFalse(os.path.exists(os.path.join(todo.ISSUES_DIR, h)),
+        self.assertFalse(os.path.exists(os.path.join(self.store.issues_dir, h)),
                          "suppressed launch must not create the Details Directory")
 
     def test_edit_enabled_when_env_unset(self):
@@ -875,7 +872,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         todo._find_editor = lambda: 'fake_editor'
         old_env = self._with_no_editor_env(None)
         try:
-            todo.cmd_edit(_ns(identifier="hash:" + h, verbose=False))
+            todo.cmd_edit(_ns(identifier="hash:" + h, verbose=False), self.store)
         finally:
             self._restore_no_editor_env(old_env)
             todo.subprocess.call, todo._find_editor = old_call, old_find
@@ -896,7 +893,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         old_out = sys.stdout
         sys.stdout = out
         try:
-            todo.cmd_list(_ns(**kw))
+            todo.cmd_list(_ns(**kw), self.store)
         finally:
             sys.stdout = old_out
         return _as_text(out)
@@ -912,7 +909,7 @@ class TestLocalIssueTracker(unittest.TestCase):
 
     def test_list_closed(self):
         h = self._add("Closable issue")
-        todo.cmd_close(_ns(identifier="hash:"+h))
+        todo.cmd_close(_ns(identifier="hash:"+h), self.store)
         text = self._list(closed=True)
         self.assertIn("Closed", text)
         self.assertIn(h, text)
@@ -925,8 +922,8 @@ class TestLocalIssueTracker(unittest.TestCase):
     def _seed_sort_rows(self):
         # Index order (append), deliberately unsorted on both keys.
         # Priorities present so the priority key has something to order.
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "(C) 2026-11-05 charlie hash:cccccccc\n"
                         "(A) 2026-11-07 alpha hash:aaaaaaaa\n"
                         "(B) 2026-11-06 bravo hash:bbbbbbbb\n")
@@ -940,8 +937,8 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertTrue(rows[2][1].startswith("(C)"), "C sorts last")
 
     def test_sort_priority_reverse_keeps_buckets_last(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "(C) 2026-11-05 charlie hash:cccccccc\n"
                         "2026-11-07 unprioritised hash:dddddddd\n"
                         "(A) 2026-11-07 alpha hash:aaaaaaaa\n")
@@ -957,8 +954,8 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertEqual([n for n, _l in rows], [2, 3, 1], "newest first")
 
     def test_sort_date_buckets_undated_last_under_reverse(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "no date token here hash:dddddddd\n"
                         "2026-11-07 dated hash:aaaaaaaa\n"
                         "2026-11-05 older hash:bbbbbbbb\n")
@@ -968,8 +965,8 @@ class TestLocalIssueTracker(unittest.TestCase):
                          [2, 3, 1], "undated stays last when reversed")
 
     def test_sort_tie_break_is_index_order(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "(B) 2026-11-07 first b hash:bbbbbbbb\n"
                         "(B) 2026-11-07 second b hash:cccccccc\n"
                         "(A) 2026-11-07 an a hash:aaaaaaaa\n")
@@ -982,8 +979,8 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertEqual([n for n, _l in self._rows(self._list(reverse=True))], [3, 2, 1])
 
     def test_sort_applies_to_closed_list(self):
-        todo.ensure_environment()
-        self._write_raw(todo.DONE_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.done_path,
                         "x 2026-11-07 (C) 2026-11-05 older hash:cccccccc\n"
                         "x 2026-11-07 (A) 2026-11-07 newer hash:aaaaaaaa\n")
         rows = self._rows(self._list(closed=True, sort='priority'))
@@ -997,8 +994,8 @@ class TestLocalIssueTracker(unittest.TestCase):
 
     def _seed_priority_rows(self):
         # Index order: A, C, B, unprioritised, Z.
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "(A) 2026-11-01 a hash:aaaaaaaa\n"
                         "(C) 2026-11-02 c hash:cccccccc\n"
                         "(B) 2026-11-03 b hash:bbbbbbbb\n"
@@ -1087,8 +1084,8 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("below range end", err)
 
     def test_priority_filter_closed_accepts_exact_letter_only(self):
-        todo.ensure_environment()
-        self._write_raw(todo.DONE_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.done_path,
                         "x 2026-11-07 (C) 2026-11-05 c hash:cccccccc\n"
                         "x 2026-11-07 2026-11-06 plain hash:dddddddd\n")
         # Exact letter keeps today's substring behaviour.
@@ -1104,18 +1101,18 @@ class TestLocalIssueTracker(unittest.TestCase):
     def test_close_no_hash_line_mints_hash(self):
         # Manual no-hash line closed by line number: mint a hash at
         # close time; the archived line is addressable in done.txt.
-        with open(todo.TODO_FILE, 'w') as f:
+        with open(self.store.todo_path, 'w') as f:
             f.write("manual no-hash line\n")
         stderr = _capture_stderr()
         old_stderr = sys.stderr
         sys.stderr = stderr
         try:
-            todo.cmd_close(_ns(identifier="1", verbose=False))
+            todo.cmd_close(_ns(identifier="1", verbose=False), self.store)
         finally:
             sys.stderr = old_stderr
-        todo_lines = self._read(todo.TODO_FILE).splitlines()
+        todo_lines = self._read(self.store.todo_path).splitlines()
         self.assertEqual(todo_lines, [])  # line removed
-        done_lines = self._read(todo.DONE_FILE).splitlines()
+        done_lines = self._read(self.store.done_path).splitlines()
         self.assertEqual(len(done_lines), 1)
         self.assertTrue(done_lines[0].startswith("x "))
         self.assertIn("manual no-hash line", done_lines[0])
@@ -1124,18 +1121,18 @@ class TestLocalIssueTracker(unittest.TestCase):
         minted = m.group(1)
         # The minted hash is addressable in done.txt.
         resolved = todo.resolve_identifier(_ns(identifier="hash:" + minted, verbose=False),
-                                           "hash:" + minted)
+                                           "hash:" + minted, self.store)
         self.assertEqual(resolved, minted)
 
     def test_close_twice_errors(self):
         h = self._add("Once only")
-        todo.cmd_close(_ns(identifier="hash:"+h))
+        todo.cmd_close(_ns(identifier="hash:"+h), self.store)
         stderr = _capture_stderr()
         old_stderr = sys.stderr
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_close(_ns(identifier="hash:"+h))
+                todo.cmd_close(_ns(identifier="hash:"+h), self.store)
         finally:
             sys.stderr = old_stderr
         self.assertEqual(excinfo.exception.code, 1)
@@ -1166,7 +1163,7 @@ class TestLocalIssueTracker(unittest.TestCase):
         old_out = sys.stdout
         sys.stdout = out
         try:
-            todo.cmd_hash(_ns(identifier=identifier, verbose=False))
+            todo.cmd_hash(_ns(identifier=identifier, verbose=False), self.store)
         finally:
             sys.stdout = old_out
         return _as_text(out)
@@ -1177,21 +1174,21 @@ class TestLocalIssueTracker(unittest.TestCase):
         sys.stderr = stderr
         try:
             with self.assertRaises(SystemExit) as excinfo:
-                todo.cmd_hash(_ns(identifier=identifier, verbose=False))
+                todo.cmd_hash(_ns(identifier=identifier, verbose=False), self.store)
         finally:
             sys.stderr = old_err
         self.assertEqual(excinfo.exception.code, 1)
         return _as_text(stderr)
 
     def test_hash_whole_file_preserves_bytes(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "first manual line\r\n"
                         "\r\n"
                         "2026-11-06 already hashed hash:deadbeef\r\n"
                         "last manual line")
         out = self._mint()
-        raw = self._read_raw(todo.TODO_FILE)
+        raw = self._read_raw(self.store.todo_path)
         self.assertEqual(raw.count('\r\n'), 3)  # CRLF preserved
         self.assertTrue(raw.endswith("last manual line hash:" + raw.rsplit('hash:', 1)[1]))
         lines = raw.split('\r\n')
@@ -1206,28 +1203,28 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertEqual(todo._title_from_line(lines[0]), "first manual line")
 
     def test_hash_idempotent_rerun_writes_nothing(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE, "manual line one\r\nmanual line two\r\n")
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path, "manual line one\r\nmanual line two\r\n")
         self._mint()
-        after_first = self._read_raw(todo.TODO_FILE)
+        after_first = self._read_raw(self.store.todo_path)
         self.assertEqual(after_first.count("hash:"), 2)
         out = self._mint()
         self.assertIn("nothing to mint", out)
-        self.assertEqual(self._read_raw(todo.TODO_FILE), after_first)
+        self.assertEqual(self._read_raw(self.store.todo_path), after_first)
 
     def test_hash_targeted_line_number_and_title(self):
-        todo.ensure_environment()
-        self._write_raw(todo.TODO_FILE,
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
                         "alpha manual line\r\n"
                         "beta manual line\r\n"
                         "2026-11-06 hashed line hash:deadbeef\r\n")
         self._mint(identifier="1")
-        lines = self._read_raw(todo.TODO_FILE).split('\r\n')
+        lines = self._read_raw(self.store.todo_path).split('\r\n')
         self.assertTrue(lines[0].startswith("alpha manual line hash:"))
         self.assertIsNone(todo._hash_of_line(lines[1]))
         # Title substring, restricted to Unhashed Lines.
         self._mint(identifier="BETA manual")
-        lines = self._read_raw(todo.TODO_FILE).split('\r\n')
+        lines = self._read_raw(self.store.todo_path).split('\r\n')
         self.assertTrue(lines[1].startswith("beta manual line hash:"))
         self.assertEqual(lines[2], "2026-11-06 hashed line hash:deadbeef")
 
@@ -1241,10 +1238,10 @@ class TestLocalIssueTracker(unittest.TestCase):
         self.assertIn("no Unhashed Line matching", err)
 
     def test_hash_collision_retries(self):
-        todo.ensure_environment()
+        todo.ensure_environment(self.store)
         # 'deadbeef' is already taken by a hashed line: the fake generator
         # returns it twice before a free one, exercising the retry loop.
-        self._write_raw(todo.TODO_FILE,
+        self._write_raw(self.store.todo_path,
                         "2026-11-06 hashed line hash:deadbeef\r\nmanual line\r\n")
         real_generate = todo.generate_hash
         seq = ['deadbeef', 'deadbeef', 'feedface']
@@ -1262,7 +1259,7 @@ class TestLocalIssueTracker(unittest.TestCase):
             todo.generate_hash = real_generate
         self.assertEqual(len(calls), 3)  # two collisions, then a free hash
         self.assertIn("feedface", out)
-        minted_line = self._read_raw(todo.TODO_FILE).splitlines()[1]
+        minted_line = self._read_raw(self.store.todo_path).splitlines()[1]
         self.assertEqual(todo._hash_of_line(minted_line), "feedface")
 
     def test_mint_hash_unique_fails_loudly_after_ten_tries(self):
@@ -1292,12 +1289,10 @@ class TestLocalIssueTracker(unittest.TestCase):
 # help: `todo.py help` behaves as if --help was issued (hash:eb1deb21)
 # ----------------------------------------------------------------------
 
-class TestHelpCommand(unittest.TestCase):
+class TestHelpCommand(StoreTestCase):
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
         self._old_out, self._old_err = sys.stdout, sys.stderr
         self._old_argv = sys.argv
         sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
@@ -1305,8 +1300,7 @@ class TestHelpCommand(unittest.TestCase):
     def tearDown(self):
         sys.argv = self._old_argv
         sys.stdout, sys.stderr = self._old_out, self._old_err
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        StoreTestCase.tearDown(self)
 
     def _run(self, argv):
         sys.argv = ['todo.py'] + argv
@@ -1349,20 +1343,17 @@ class TestHelpCommand(unittest.TestCase):
 # md2todo.py: GFM task list import (ADR-0006, docs/plans/gfm-import.md)
 # ----------------------------------------------------------------------
 
-class TestGfmImport(unittest.TestCase):
+class TestGfmImport(StoreTestCase):
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
         self._old_out, self._old_err = sys.stdout, sys.stderr
         self.out, self.err = _capture_stdout(), _capture_stderr()
         sys.stdout, sys.stderr = self.out, self.err
 
     def tearDown(self):
         sys.stdout, sys.stderr = self._old_out, self._old_err
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        StoreTestCase.tearDown(self)
 
     # -- helpers -------------------------------------------------------
 
@@ -1397,25 +1388,25 @@ class TestGfmImport(unittest.TestCase):
             return f.read()
 
     def _todo_lines(self):
-        if not os.path.exists(todo.TODO_FILE):
+        if not os.path.exists(self.store.todo_path):
             return []
-        return [l for l in self._read(todo.TODO_FILE).splitlines() if l]
+        return [l for l in self._read(self.store.todo_path).splitlines() if l]
 
     def _done_lines(self):
-        if not os.path.exists(todo.DONE_FILE):
+        if not os.path.exists(self.store.done_path):
             return []
-        return [l for l in self._read(todo.DONE_FILE).splitlines() if l]
+        return [l for l in self._read(self.store.done_path).splitlines() if l]
 
     def _issue_md(self, line):
         h = todo._hash_of_line(line)
         self.assertIsNotNone(h, "no hash token in {!r}".format(line))
-        path = os.path.join(todo.ISSUES_DIR, h, 'issue.md')
+        path = os.path.join(self.store.issues_dir, h, 'issue.md')
         self.assertTrue(os.path.exists(path), "missing issue.md for {}".format(h))
         return self._read(path)
 
     def _no_issue_md(self, line):
         h = todo._hash_of_line(line)
-        path = os.path.join(todo.ISSUES_DIR, h, 'issue.md')
+        path = os.path.join(self.store.issues_dir, h, 'issue.md')
         self.assertFalse(os.path.exists(path), "unexpected issue.md for {}".format(h))
 
     # -- grammar -------------------------------------------------------
@@ -1719,8 +1710,8 @@ class TestGfmImport(unittest.TestCase):
         # block worth storing (pure duplicate of the Index line).
         self._import("- [ ] bare\n")
         self._no_issue_md(self._todo_lines()[0])
-        self.assertFalse(os.path.isdir(todo.ISSUES_DIR) and
-                         os.listdir(todo.ISSUES_DIR), "no Details Directory expected")
+        self.assertFalse(os.path.isdir(self.store.issues_dir) and
+                         os.listdir(self.store.issues_dir), "no Details Directory expected")
 
     # -- state mapping -------------------------------------------------
 
@@ -1839,7 +1830,7 @@ class TestGfmImport(unittest.TestCase):
         out, err = self._import("- [ ]\n- [x]\n", expect_failure=True)
         self.assertIn("no checklist items found", err)
         self.assertEqual(self._todo_lines(), [])
-        self.assertFalse(os.path.exists(todo.TODO_FILE), "no writes on failure")
+        self.assertFalse(os.path.exists(self.store.todo_path), "no writes on failure")
 
     # -- metadata and tags ---------------------------------------------
 
@@ -1905,11 +1896,11 @@ class TestGfmImport(unittest.TestCase):
         self.assertIn("would import 3 issue(s)", out)
         self.assertEqual(self._todo_lines(), [], "dry run must not write the Index")
         self.assertEqual(self._done_lines(), [], "dry run must not write the Archive")
-        self.assertFalse(os.path.exists(todo.ISSUES_DIR), "dry run must not create directories")
+        self.assertFalse(os.path.exists(self.store.issues_dir), "dry run must not create directories")
 
     def test_dry_run_predicts_append_line_numbers(self):
-        todo.ensure_environment()
-        with io.open(todo.TODO_FILE, 'w', encoding='utf-8', newline='') as f:
+        todo.ensure_environment(self.store)
+        with io.open(self.store.todo_path, 'w', encoding='utf-8', newline='') as f:
             f.write("2026-11-06 existing hash:deadbeef\n")
         out, _err = self._import("- [ ] first\n- [ ] second\n", ['--dry-run'])
         self.assertIn("would create (open) line 2: first", out)
@@ -1940,8 +1931,8 @@ class TestGfmImport(unittest.TestCase):
     # -- hash uniqueness -----------------------------------------------
 
     def test_hashes_unique_across_import_and_existing_tokens(self):
-        todo.ensure_environment()
-        with io.open(todo.TODO_FILE, 'w', encoding='utf-8', newline='') as f:
+        todo.ensure_environment(self.store)
+        with io.open(self.store.todo_path, 'w', encoding='utf-8', newline='') as f:
             f.write("2026-11-06 taken hash:deadbeef\n")
         self._import("- [ ] one\n- [ ] two\n- [x] three\n")
         hashes = [todo._hash_of_line(l) for l in self._todo_lines() + self._done_lines()]
@@ -1962,32 +1953,16 @@ class TestGfmImport(unittest.TestCase):
 # ADR-0017: configurable store location (--dir / --file, env vars)
 # ----------------------------------------------------------------------
 
-class TestStoreLocation(unittest.TestCase):
+class TestStoreLocation(StoreTestCase):
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
         self._old_out, self._old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
-        # Save the store constants; apply_store() mutates them globally.
-        self._old = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
-        self._old_env = (os.environ.get('TODO_TRACKER_DIR'),
-                         os.environ.get('TODO_FILE'))
-        os.environ.pop('TODO_TRACKER_DIR', None)
-        os.environ.pop('TODO_FILE', None)
 
     def tearDown(self):
-        todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = self._old
-        for name, value in (('TODO_TRACKER_DIR', self._old_env[0]),
-                            ('TODO_FILE', self._old_env[1])):
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
         sys.stdout, sys.stderr = self._old_out, self._old_err
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        StoreTestCase.tearDown(self)
 
     def _run(self, argv):
         sys.argv = ['todo.py'] + argv
@@ -2010,12 +1985,67 @@ class TestStoreLocation(unittest.TestCase):
         with io.open(path, 'r', encoding='utf-8') as f:
             return f.read()
 
-    def test_apply_store_no_args_resets_to_relative_defaults(self):
-        # Sanity: no flags/env -> constants stay relative, following cwd.
-        todo.apply_store()
-        self.assertEqual(todo.TODO_FILE, 'todo.txt')
-        self.assertEqual(todo.DONE_FILE, 'done.txt')
-        self.assertEqual(todo.ISSUES_DIR, '.issues')
+    def test_resolve_store_no_args_returns_relative_defaults(self):
+        # Sanity: no flags/env -> paths stay relative, following cwd.
+        s = todo.resolve_store()
+        self.assertEqual(s.todo_path, 'todo.txt')
+        self.assertEqual(s.done_path, 'done.txt')
+        self.assertEqual(s.issues_dir, '.issues')
+
+    def test_store_is_immutable(self):
+        # ADR-0021: a Store cannot be mutated in place (the old globals
+        # were exactly that hazard).
+        s = todo.resolve_store()
+        with self.assertRaises(AttributeError):
+            s.todo_path = 'other.txt'
+        with self.assertRaises(AttributeError):
+            s.bogus = 'x'
+        self.assertEqual(s.todo_path, 'todo.txt')
+        # Equality is by value; a fresh resolve is equal.
+        self.assertEqual(s, todo.resolve_store())
+        self.assertNotEqual(s, todo.resolve_store(dir_value='store'))
+
+    def test_cmd_default_resolves_env_at_call_time(self):
+        # cmd_*(args, store=None) reads env at CALL time, not import time.
+        store = os.path.join(self.test_dir, 'calltime')
+        os.environ['TODO_TRACKER_DIR'] = store
+        todo.cmd_add(_ns(title='call time issue', description=None,
+                         priority=None, project=None, context=None))
+        self.assertTrue(os.path.exists(os.path.join(store, 'todo.txt')))
+        self.assertFalse(os.path.exists(self.store.todo_path))
+
+    def test_explicit_store_ignores_env_vars(self):
+        # An explicit Store wins over TODO_TRACKER_DIR / TODO_FILE.
+        env_dir = os.path.join(self.test_dir, 'envdir')
+        os.environ['TODO_TRACKER_DIR'] = env_dir
+        os.environ['TODO_FILE'] = os.path.join(env_dir, 'idx.txt')
+        todo.cmd_add(_ns(title='explicit store issue', description=None,
+                         priority=None, project=None, context=None),
+                     self.store)
+        self.assertTrue(os.path.exists(self.store.todo_path))
+        self.assertFalse(os.path.exists(env_dir))
+
+    def test_module_has_no_store_globals(self):
+        # ADR-0021 clean break: the mutable globals and apply_store are gone.
+        for name in ('TODO_FILE', 'DONE_FILE', 'ISSUES_DIR', 'apply_store'):
+            self.assertFalse(hasattr(todo, name),
+                             'todo.{} must be removed'.format(name))
+        # DEFAULT_* names stay as the documented defaults.
+        self.assertEqual(todo.DEFAULT_TODO_FILE, 'todo.txt')
+        self.assertEqual(todo.DEFAULT_DONE_FILE, 'done.txt')
+        self.assertEqual(todo.DEFAULT_ISSUES_DIR, '.issues')
+
+    def test_resolve_store_precedence_flags_over_env(self):
+        env_dir = os.path.join(self.test_dir, 'envdir')
+        flag_dir = os.path.join(self.test_dir, 'flagdir')
+        os.environ['TODO_TRACKER_DIR'] = env_dir
+        self.assertEqual(todo.resolve_store().todo_path,
+                         os.path.join(env_dir, 'todo.txt'))
+        self.assertEqual(todo.resolve_store(dir_value=flag_dir).todo_path,
+                         os.path.join(flag_dir, 'todo.txt'))
+        os.environ['TODO_FILE'] = os.path.join(self.test_dir, 'envidx.txt')
+        self.assertEqual(todo.resolve_store().todo_path,
+                         os.path.join(self.test_dir, 'envidx.txt'))
 
     def test_dir_flag_relocates_bundle(self):
         store = os.path.join(self.test_dir, 'store')
@@ -2183,12 +2213,10 @@ class TestStoreLocation(unittest.TestCase):
 # explicitly so they exercise the same paths on every locale.
 # ----------------------------------------------------------------------
 
-class TestEncoding(unittest.TestCase):
+class TestEncoding(StoreTestCase):
 
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp()
-        self.old_cwd = os.getcwd()
-        os.chdir(self.test_dir)
+        StoreTestCase.setUp(self)
         self._old_out, self._old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
         self._old_env = os.environ.get(todo.TOLERANT_ENV)
@@ -2200,8 +2228,7 @@ class TestEncoding(unittest.TestCase):
         else:
             os.environ[todo.TOLERANT_ENV] = self._old_env
         sys.stdout, sys.stderr = self._old_out, self._old_err
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.test_dir)
+        StoreTestCase.tearDown(self)
 
     def _write_bytes(self, path, data):
         with open(path, 'wb') as f:
@@ -2214,9 +2241,9 @@ class TestEncoding(unittest.TestCase):
     def _seed_legacy(self):
         # cp1252 em-dash byte 0x97 in the title, CRLF line endings:
         # the exact poisoned shape from the bug report.
-        self._write_bytes(todo.TODO_FILE,
+        self._write_bytes(self.store.todo_path,
                           b'2026-01-01 legacy em\x97dash title hash:92f0a301\r\n')
-        self._write_bytes(todo.DONE_FILE, b'')
+        self._write_bytes(self.store.done_path, b'')
 
     def test_add_nonnascii_title_then_ascii_add(self):
         # The reported crash: em-dash + snowman title, then a plain
@@ -2225,7 +2252,7 @@ class TestEncoding(unittest.TestCase):
         h1 = self._add_title(u'site-3 em\u2014dash \u2603 title',
                              description=u'body \u2603 \xe9')
         self.assertIsNotNone(h1)
-        raw = self._read_bytes(todo.TODO_FILE)
+        raw = self._read_bytes(self.store.todo_path)
         # Stored as canonical UTF-8, never single-byte cp1252.
         self.assertIn(b'em\xe2\x80\x94dash', raw)
         self.assertIn(b'\xe2\x98\x83', raw)
@@ -2234,7 +2261,7 @@ class TestEncoding(unittest.TestCase):
         self.assertIsNotNone(h2)
         self.assertNotEqual(h1, h2)
         # Description round-trips as UTF-8 too.
-        body = self._read_bytes(os.path.join(todo.ISSUES_DIR, h1, 'issue.md'))
+        body = self._read_bytes(os.path.join(self.store.issues_dir, h1, 'issue.md'))
         self.assertEqual(body.decode('utf-8'), u'body \u2603 \xe9')
 
     def test_add_nonnascii_does_not_truncate_index(self):
@@ -2242,9 +2269,9 @@ class TestEncoding(unittest.TestCase):
         # The old whole-file text rewrite crashed mid-write and left
         # todo.txt at 0 bytes; the encode-first write must not.
         self._add_title('ascii first')
-        before = self._read_bytes(todo.TODO_FILE)
+        before = self._read_bytes(self.store.todo_path)
         self._add_title(u'snowman \u2603 second')
-        after = self._read_bytes(todo.TODO_FILE)
+        after = self._read_bytes(self.store.todo_path)
         self.assertTrue(after.startswith(before),
                         'index prefix changed: {!r} -> {!r}'.format(before, after))
         self.assertIn(b'\xe2\x98\x83', after)
@@ -2254,20 +2281,20 @@ class TestEncoding(unittest.TestCase):
         # list must not raise (cp1252 stdout would crash the old code
         # on the snowman); show must render description + comment.
         todo.cmd_list(_ns(closed=False, priority_filter=None,
-                          sort=None, reverse=False))
+                          sort=None, reverse=False), self.store)
         todo.cmd_comment(_ns(identifier='hash:' + h,
-                             text=u'comment \u2603 \u2014'))
+                             text=u'comment \u2603 \u2014'), self.store)
         out = self._capture(lambda: todo.cmd_list(
-            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False), self.store))
         self.assertIn(u'title \u2603', out)
-        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:' + h)))
+        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:' + h), self.store))
         self.assertIn(u'desc \u2603', shown)
         self.assertIn(u'comment \u2603', shown)
 
     def test_strict_read_fails_loudly_on_legacy_cp1252(self):
         self._seed_legacy()
         err = self._capture_err(lambda: todo.cmd_list(
-            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False), self.store))
         self.assertIn('not valid UTF-8', err)
         self.assertIn('byte 0x97', err)
         self.assertIn('offset 20', err)
@@ -2275,24 +2302,24 @@ class TestEncoding(unittest.TestCase):
 
     def test_strict_add_leaves_legacy_file_untouched(self):
         self._seed_legacy()
-        before = self._read_bytes(todo.TODO_FILE)
+        before = self._read_bytes(self.store.todo_path)
         err = self._capture_err(lambda: todo.cmd_add(
             _ns(title='ascii next', description=None, priority=None,
-                project=None, context=None)))
+                project=None, context=None), self.store))
         self.assertIn('not valid UTF-8', err)
-        self.assertEqual(self._read_bytes(todo.TODO_FILE), before)
+        self.assertEqual(self._read_bytes(self.store.todo_path), before)
 
     def test_tolerant_read_escapes_and_roundtrips(self):
         self._seed_legacy()
         os.environ[todo.TOLERANT_ENV] = '1'
         out = self._capture(lambda: todo.cmd_list(
-            _ns(closed=False, priority_filter=None, sort=None, reverse=False)))
+            _ns(closed=False, priority_filter=None, sort=None, reverse=False), self.store))
         # Undecodable byte shows as the literal escape, visibly.
         self.assertIn(u'em\\x97dash', out)
         # A tolerant add rewrites the Index byte-identically (legacy
         # byte and CRLF preserved), appending the new line.
         self._add_title('ascii next')
-        raw = self._read_bytes(todo.TODO_FILE)
+        raw = self._read_bytes(self.store.todo_path)
         self.assertTrue(raw.startswith(b'2026-01-01 legacy em\x97dash title hash:92f0a301\r\n'),
                         'legacy prefix mangled: {!r}'.format(raw))
         self.assertIn(b'ascii next', raw)
@@ -2312,16 +2339,16 @@ class TestEncoding(unittest.TestCase):
         # bytes (stdin comment bodies) must render, escaped, not raise.
         self._write_bytes(os.path.join('.issues', 'abcd1234', 'issue.md')
                           if os.path.exists('.issues') else 'issue.md', b'x')
-        os.makedirs(os.path.join(todo.ISSUES_DIR, 'abcd1234', 'comments'))
-        self._write_bytes(os.path.join(todo.ISSUES_DIR, 'abcd1234', 'issue.md'),
+        os.makedirs(os.path.join(self.store.issues_dir, 'abcd1234', 'comments'))
+        self._write_bytes(os.path.join(self.store.issues_dir, 'abcd1234', 'issue.md'),
                           b'desc \xff bytes')
-        self._write_bytes(os.path.join(todo.ISSUES_DIR, 'abcd1234',
+        self._write_bytes(os.path.join(self.store.issues_dir, 'abcd1234',
                                        'comments', '20260101_000000.md'),
                           b'comment \x97 bytes')
-        self._write_bytes(todo.TODO_FILE,
+        self._write_bytes(self.store.todo_path,
                           b'2026-01-01 plain title hash:abcd1234\n')
-        self._write_bytes(todo.DONE_FILE, b'')
-        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:abcd1234')))
+        self._write_bytes(self.store.done_path, b'')
+        shown = self._capture(lambda: todo.cmd_show(_ns(identifier='hash:abcd1234'), self.store))
         self.assertIn(u'desc \\xff bytes', shown)
         self.assertIn(u'comment \\x97 bytes', shown)
 
@@ -2332,10 +2359,10 @@ class TestEncoding(unittest.TestCase):
         sys.stdout = _capture_stdout()
         try:
             todo.cmd_add(_ns(title=title, description=description,
-                             priority=None, project=None, context=None))
+                             priority=None, project=None, context=None), self.store)
         finally:
             sys.stdout = old_out
-        text = self._read_bytes(todo.TODO_FILE).decode('utf-8', 'replace')
+        text = self._read_bytes(self.store.todo_path).decode('utf-8', 'replace')
         for part in text.strip().splitlines()[-1].split():
             if part.startswith('hash:'):
                 return part.split(':')[1]

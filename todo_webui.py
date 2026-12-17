@@ -14,13 +14,12 @@ Routes (read-only v1, docs/plans/webui.md):
   /static/<name>                    - static assets (vendored markdown-it,
                                       first-party bootstrap; ADR-0008)
 
-Embedding (hash:272dcbb2): make_app(store=..., todo_module=..., lock=...)
-returns a WSGI callable. It pins the store per request (todo.apply_store),
-builds page links from SCRIPT_NAME (so mounting under a prefix works),
-serializes through the caller's lock (todo.py store paths are module
-globals), and can emit a bootstrap-only script set (webui.js without
-markdown-it/highlight.js). The module-level `application` and main()
-keep the standalone behavior: full page, links at /.
+Embedding (hash:272dcbb2): make_app(store=..., todo_module=...)
+returns a WSGI callable bound to one todo.Store (ADR-0021: no module
+globals, no lock). It builds page links from SCRIPT_NAME (so mounting
+under a prefix works) and can emit a bootstrap-only script set (webui.js
+without markdown-it/highlight.js). The module-level `application` and
+main() keep the standalone behavior: full page, links at /.
 """
 from __future__ import print_function, unicode_literals
 
@@ -31,7 +30,6 @@ import io
 import os
 import re
 import sys
-import threading
 import traceback
 
 import todo
@@ -135,11 +133,6 @@ MARKDOWN_IT_FILE = 'markdown-it-{}.min.js'.format(MARKDOWN_IT_VERSION)
 HIGHLIGHT_VERSION = '11.9.0'
 HIGHLIGHT_FILE = 'highlight-{}.min.js'.format(HIGHLIGHT_VERSION)
 BOOTSTRAP_FILE = 'webui.js'
-
-# Standalone default lock: no caller lock was supplied, but the store
-# globals still must not be pinned by two requests at once.
-DEFAULT_LOCK = threading.RLock()
-
 
 def _bootstrap_version():
     # Content hash of the first-party bootstrap, appended to its script
@@ -332,52 +325,40 @@ def _path_info(environ, script_name):
 
 
 class _App(object):
-    """WSGI app bound to one store, todo module, lock and asset set."""
+    """WSGI app bound to one todo.Store, todo module and asset set."""
 
-    def __init__(self, store=None, todo_module=None, lock=None,
-                 assets=ASSETS_FULL):
+    def __init__(self, store=None, todo_module=None, assets=ASSETS_FULL):
         if todo_module is None:
             todo_module = todo
-        if lock is None:
-            lock = DEFAULT_LOCK
-        assert hasattr(todo_module, 'apply_store'), (
-            'todo_module must expose apply_store(): {!r}'.format(todo_module))
-        assert hasattr(lock, 'acquire') and hasattr(lock, 'release'), (
-            'lock must be a lock-like object: {!r}'.format(lock))
+        assert hasattr(todo_module, 'resolve_store'), (
+            'todo_module must expose resolve_store(): {!r}'.format(todo_module))
         assert assets in (ASSETS_FULL, ASSETS_BOOTSTRAP), (
             'assets must be {!r} or {!r}: {!r}'.format(
                 ASSETS_FULL, ASSETS_BOOTSTRAP, assets))
-        assert (store is None or isinstance(store, STRING_TYPES) or
-                isinstance(store, dict)), (
-            'store must be None, a path or a {dir, file} dict: {!r} '
-            '(type {})'.format(store, type(store)))
+        assert (store is None or isinstance(store, todo_module.Store) or
+                isinstance(store, STRING_TYPES) or isinstance(store, dict)), (
+            'store must be None, a todo.Store, a path or a {dir, file} dict: '
+            '{!r} (type {})'.format(store, type(store)))
         if isinstance(store, dict):
             for key in store:
                 assert key in ('dir', 'file'), (
                     'unknown store key {!r} (expected dir|file)'.format(key))
         self.todo = todo_module
-        self.store = store
-        self.lock = lock
+        # Resolve once at app creation (ADR-0021): None resolves env vars
+        # then cwd defaults; a path/dict goes through resolve_store().
+        if isinstance(store, todo_module.Store):
+            self.store = store
+        elif isinstance(store, dict):
+            self.store = todo_module.resolve_store(
+                dir_value=store.get('dir'), file_value=store.get('file'))
+        elif isinstance(store, STRING_TYPES):
+            self.store = todo_module.resolve_store(dir_value=store)
+        else:
+            self.store = todo_module.resolve_store()
         self.assets = assets
 
-    def _store_kwargs(self):
-        store = self.store
-        if store is None:
-            return None
-        if isinstance(store, dict):
-            return {'dir_value': store.get('dir'),
-                    'file_value': store.get('file')}
-        return {'dir_value': store}
-
     def __call__(self, environ, start_response):
-        # Serialize on the caller's lock: the store paths are module
-        # globals shared with other users of the same todo module.
-        # acquire/release (not `with`): a lock-like only needs those two.
-        self.lock.acquire()
-        try:
-            status, headers, body = self._run(environ)
-        finally:
-            self.lock.release()
+        status, headers, body = self._run(environ)
         # py2 wsgiref requires str (bytes) status/headers; unicode_literals
         # makes them unicode here. py3 str is unaffected.
         if sys.version_info[0] == 2:
@@ -388,7 +369,7 @@ class _App(object):
 
     def _run(self, environ):
         try:
-            return self._dispatch_pinned(environ)
+            return self._dispatch(environ)
         except Exception:
             traceback.print_exc()
             try:
@@ -399,21 +380,6 @@ class _App(object):
                 '500 Internal Server Error',
                 'Internal server error; see server stderr for the '
                 'traceback.', prefix, self.assets)
-
-    def _dispatch_pinned(self, environ):
-        # Pin the store for this request and restore the previous globals
-        # afterwards (another holder of the shared todo module may have
-        # pinned a different store before we took the lock).
-        kwargs = self._store_kwargs()
-        if kwargs is None:
-            return self._dispatch(environ)
-        tm = self.todo
-        saved = (tm.TODO_FILE, tm.DONE_FILE, tm.ISSUES_DIR)
-        try:
-            tm.apply_store(**kwargs)
-            return self._dispatch(environ)
-        finally:
-            tm.TODO_FILE, tm.DONE_FILE, tm.ISSUES_DIR = saved
 
     def _dispatch(self, environ):
         prefix = _script_name(environ)
@@ -443,7 +409,7 @@ class _App(object):
 
     def _index_page(self, prefix):
         todo = self.todo
-        todo_path = todo.TODO_FILE
+        todo_path = self.store.todo_path
         lines = _read_text_lines(todo_path)
         rows = []
         # Blank lines count toward the Index number (matches cmd_list).
@@ -474,8 +440,7 @@ class _App(object):
         # done.txt listing under a collapsed <details> (ADR-0010). Same
         # grammar as todo.txt; no links (closed issues are reachable by
         # hash from the show page).
-        todo = self.todo
-        done_path = todo.DONE_FILE
+        done_path = self.store.done_path
         if not os.path.exists(done_path):
             return ''
         rows = []
@@ -497,7 +462,7 @@ class _App(object):
         if not rows:
             return ''
         return ('<details><summary>Closed Issues ({})</summary>'.format(
-                todo.DONE_FILE)
+                os.path.basename(done_path))
                 + '<table class="issues">' + _issue_table_head()
                 + ''.join(rows) + '</tbody></table></details>')
 
@@ -508,7 +473,8 @@ class _App(object):
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = _new_capture(), _new_capture()
         try:
-            return self.todo.resolve_identifier(_ResolverArgs(), token)
+            return self.todo.resolve_identifier(_ResolverArgs(), token,
+                                                 self.store)
         except SystemExit:
             detail = sys.stderr.getvalue().strip()
             raise _ResolutionError(detail or
@@ -544,20 +510,23 @@ class _App(object):
             return _error_page('404 Not Found',
                                'line number must be all digits: {!r}'.format(n),
                                prefix, self.assets)
-        if not os.path.exists(os.path.join(os.getcwd(), todo.TODO_FILE)):
+        if not os.path.exists(self.store.todo_path):
             return _error_page('404 Not Found',
-                               'No {} in this directory'.format(todo.TODO_FILE),
+                               'No {} in this directory'.format(
+                                   self.store.todo_path),
                                prefix, self.assets)
-        line = todo._in_range_line(n)
+        line = todo._in_range_line(n, self.store)
         if line is None:
             return _error_page('404 Not Found',
-                               'line {} out of range in {}'.format(n, todo.TODO_FILE),
+                               'line {} out of range in {}'.format(
+                                   n, self.store.todo_path),
                                prefix, self.assets)
         h = todo._hash_of_line(line)
         if h:
             return self._show_by_hash(h, prefix)
         # Unhashed Line: plain text, no hash to resolve.
-        label = '{} line {}'.format(os.path.basename(todo.TODO_FILE), n)
+        label = '{} line {}'.format(
+            os.path.basename(self.store.todo_path), n)
         body = ('<h1>{}</h1><pre>{}</pre>'
                 '<p><a href="{}/">back</a></p>'.format(
                     label, _html_escape(line), prefix))
@@ -566,17 +535,17 @@ class _App(object):
 
     def _show_by_hash(self, h, prefix):
         todo = self.todo
-        index_line = todo.find_line_by_hash(todo.TODO_FILE, h)
+        index_line = todo.find_line_by_hash(self.store.todo_path, h)
         closed = False
         if index_line is None:
-            index_line = todo.find_line_by_hash(todo.DONE_FILE, h)
+            index_line = todo.find_line_by_hash(self.store.done_path, h)
             closed = index_line is not None
         if index_line is None:
             return _error_page('404 Not Found',
                                'No issue found for hash:{}'.format(h),
                                prefix, self.assets)
         title = todo._title_from_line(index_line)
-        issue_dir = os.path.join(todo.ISSUES_DIR, h)
+        issue_dir = os.path.join(self.store.issues_dir, h)
         parts = []
         badge = 'closed' if closed else 'open'
         parts.append('<h1>{} <span class="badge">{}</span></h1>'.format(
@@ -591,7 +560,8 @@ class _App(object):
                      .format(_html_escape(h)))
         # ADR-0010: highlighted todo.txt line (client-side grammar); the
         # metadata block above already shows the raw line.
-        parts.append('<h2>{} line</h2>'.format(os.path.basename(todo.TODO_FILE)))
+        parts.append('<h2>{} line</h2>'.format(
+            os.path.basename(self.store.todo_path)))
         parts.append('<pre class="todotxt-line">{}</pre>'.format(
             _todotxt_span(index_line)))
         issue_md_path = os.path.join(issue_dir, 'issue.md')
@@ -666,7 +636,7 @@ class _App(object):
             h = self._resolve(token)
         except _ResolutionError as e:
             return _error_page('404 Not Found', e.detail, prefix, self.assets)
-        base = os.path.realpath(os.path.join(self.todo.ISSUES_DIR, h,
+        base = os.path.realpath(os.path.join(self.store.issues_dir, h,
                                              'attachments'))
         target = os.path.realpath(os.path.join(base, name))
         # Containment check BEFORE any existence check: a traversal path
@@ -688,27 +658,25 @@ class _App(object):
         return _respond('200 OK', data, OCTET_STREAM)
 
 
-def make_app(store=None, todo_module=None, lock=None, assets=ASSETS_FULL):
-    """Build a WSGI callable bound to a store, todo module, lock, assets.
+def make_app(store=None, todo_module=None, assets=ASSETS_FULL):
+    """Build a WSGI callable bound to one todo.Store, todo module, assets.
 
-    store: None (leave the todo module store globals as-is), a directory
-      path (todo.apply_store(dir_value=...)), or a {'dir': ..., 'file': ...}
-      dict (passed as dir_value / file_value). Pinned per request and
-      restored afterwards.
+    store: None (resolve env vars then cwd defaults at make_app time),
+      a todo.Store object (used as given), a directory path (resolved via
+      todo.resolve_store(dir_value=...)), or a {'dir': ..., 'file': ...}
+      dict. ADR-0021: no module globals, no lock; the Store is fixed for
+      the app's lifetime.
     todo_module: the todo.py module object to read through (default: the
-      imported `todo` module). Shared with other callers in the process.
-    lock: lock-like object (threading.Lock/RLock) serializing requests
-      against the caller's own uses of the same todo module (default: a
-      module-level RLock).
+      imported `todo` module).
     assets: 'full' (default: markdown-it + highlight.js + webui.js, the
       standalone page) or 'bootstrap' (webui.js only).
     """
-    return _App(store=store, todo_module=todo_module, lock=lock,
-                assets=assets)
+    return _App(store=store, todo_module=todo_module, assets=assets)
 
 
-# Standalone WSGI callable: links at /, full asset set, store as main()
-# pinned it. Kept for existing callers/tests and for main().
+# Standalone WSGI callable: links at /, full asset set, store resolved
+# from env vars then cwd defaults at import time. Kept for existing
+# callers/tests and for main().
 application = make_app()
 
 
@@ -722,7 +690,7 @@ def main():
                         help='Listen port (default {}); env LISTEN_PORT '
                              'overrides'.format(DEFAULT_SERVER_PORT))
     # ADR-0017: store location. Flags override env vars (TODO_TRACKER_DIR /
-    # TODO_FILE), which override the defaults. See todo.apply_store().
+    # TODO_FILE), which override the defaults. See todo.resolve_store().
     parser.add_argument('--dir', default=None, metavar='DIR',
                         help='Store directory (todo.txt, done.txt, .issues/ '
                              'live here); env TODO_TRACKER_DIR overrides')
@@ -732,7 +700,8 @@ def main():
                              'env TODO_FILE overrides')
     args = parser.parse_args()
 
-    todo.apply_store(dir_value=args.dir, file_value=args.file)
+    app = make_app(store=todo.resolve_store(dir_value=args.dir,
+                                            file_value=args.file))
 
     listen_address = os.environ.get('LISTEN_ADDRESS', args.listen_address)
     listen_port = os.environ.get('LISTEN_PORT', str(args.port))
@@ -745,12 +714,12 @@ def main():
 
     todo._print_encoded('Python %s on %s' % (sys.version, sys.platform))
     if anywsgi:
-        anywsgi.my_start_server(application, listen_address=listen_address,
+        anywsgi.my_start_server(app, listen_address=listen_address,
                                 listen_port=listen_port)
     else:
         from wsgiref.simple_server import make_server
         todo._print_encoded("Starting wsgiref HTTP server on http://%s:%d ..." % (listen_address, listen_port))
-        httpd = make_server(listen_address, listen_port, application)
+        httpd = make_server(listen_address, listen_port, app)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

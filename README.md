@@ -327,6 +327,13 @@ non-existent dir is a valid empty tracker. The default store is
 `todo.txt` + `done.txt` + `.issues/` in the current directory, exactly
 as before.
 
+**Library API (ADR-0021):** there are no store module globals. Call
+`todo.resolve_store(dir_value=None, file_value=None)` to get an
+immutable `todo.Store` (read-only `todo_path`, `done_path`,
+`issues_dir`) and pass it to every `cmd_*(args, store)` call, or pass
+`store=None` to resolve flags > env vars > cwd defaults at call time.
+Resolution happens per call, never at import.
+
 ## Importing a GFM task list (`md2todo.py`)
 
 `md2todo.py` converts a GitHub-Flavored Markdown checklist into Issues
@@ -436,21 +443,20 @@ Routes: `/` (open issues, plus done.txt under a collapsed section),
 
 ### Embedding in another WSGI app
 
-`todo_webui.make_app(store=..., todo_module=..., lock=..., assets=...)`
+`todo_webui.make_app(store=..., todo_module=..., assets=...)`
 returns a WSGI callable to mount inside a host server:
 
-- `store`: `None` (use the todo module globals as-is), a directory path,
-  or `{'dir': ..., 'file': ...}`. Pinned per request via
-  `todo.apply_store()` and restored afterwards.
+- `store`: `None` (resolve `TODO_TRACKER_DIR`/`TODO_FILE` then cwd
+  defaults at `make_app()` time), a `todo.Store` object (used as given),
+  a directory path, or `{'dir': ..., 'file': ...}`. Fixed for the app's
+  lifetime; there are no module globals to pin or restore (ADR-0021).
 - `todo_module`: the `todo` module object to read through (default: the
-  imported module); a host sharing one module with its own tools passes
-  the same object.
-- `lock`: lock-like object serializing requests against the host's own
-  uses of that module (todo.py store paths are module globals). Defaults
-  to a module-level `RLock`.
+  imported module).
 - `assets`: `'full'` (default: markdown-it + highlight.js + `webui.js`)
   or `'bootstrap'` (`webui.js` only, for hosts that do not serve the
   vendored libraries; sorting/copy still work, markdown/highlight no-op).
+
+There is no `lock` parameter: the store globals it guarded are gone.
 
 Page links and asset URLs are built from `SCRIPT_NAME`, so mounting at a
 prefix (e.g. `/tracker/`) works. The module-level `application` and
@@ -541,6 +547,8 @@ AGENTS.md "Design records").
 +-- webui.js                # Client-side markdown + highlight bootstrap
 +-- test_todo.py            # Standard library test suite
 +-- test_webui.py           # Web UI test suite
++-- test_helpers.py         # Shared test base: tempdir todo.Store
++-- test_env_isolation.py   # Sentinel: suite must not write to env store
 +-- tools/vendor/           # Vendored markdown-it + highlight.js
 +-- .issues/                # Created lazily, per issue with details
     +-- a1b2c3d4/           # Unique issue hash directory

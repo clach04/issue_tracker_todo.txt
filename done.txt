@@ -32,3 +32,6 @@ x 2026-12-12 2026-12-12 canonical UTF-8 encoding everywhere (ADR-0019): pin all 
 x 2026-12-12 2026-12-12 AGENTS-SNIPPET.md: importable agent-rules pack at repo root hash:0dcd2959 +trackertool @docs
 x 2026-12-16 2026-11-10 web UI: copy-to-clipboard on mobile/touch devices hash:0649b64e +trackertool @feature
 x 2026-12-16 2026-12-16 webui: make_app() factory for embedding todo_webui.py in another WSGI app hash:272dcbb2 +trackertool @feature
+x 2026-12-17 2026-12-17 test_webui.py TestWebUI pollutes the real store when TODO_TRACKER_DIR is set hash:0f6a64dc +trackertool @bug
+x 2026-12-17 (B) 2026-12-17 De-globalize todo.py store paths: todo.Store + resolve_store, drop TODO_FILE/DONE_FILE/ISSUES_DIR globals hash:34fc5572 +trackertool
+x 2026-12-17 (B) 2026-12-17 test_webui.py test_show_page_ambiguous_prefix_404 flakes when the shared hash prefix is a digit line number hash:0f8509d8 +trackertool @bug

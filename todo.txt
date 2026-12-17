@@ -29,4 +29,4 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 2026-11-11 md2todo: extra test ideas for fence handling (deferred) hash:bcdb0f31
 2026-11-13 consider color output, if only for number and hash in `list` hash:f7f5472f
 (C) 2026-12-16 web UI: show Priority column as bare letter, not raw '(A)' token hash:3f7ccf71 +trackertool @feature
-2026-12-17 test_webui.py TestWebUI pollutes the real store when TODO_TRACKER_DIR is set hash:0f6a64dc +trackertool @bug
+(C) 2026-12-17 todo.py cmd_* still swap sys.stdout/stderr/stdin and sys.exit(1): un-reentrant for in-process callers hash:1721ad20 +trackertool @api

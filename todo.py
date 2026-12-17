@@ -320,22 +320,80 @@ def read_stdin_bytes():
 
 DASH_MARKER = '-'
 
-# Store location (ADR-0017): the store is a bundle - todo.txt + done.txt
-# + .issues/ all live in ONE directory. Env vars are read ONCE at import
-# time into the defaults; CLI flags override them via apply_store(). With
-# no env vars set the constants stay relative (cwd), so existing tests
-# and the web UI's cwd-based path joins keep working unchanged.
+# Store location (ADR-0017, ADR-0021): the store is a bundle - todo.txt +
+# done.txt + .issues/ all live in ONE directory. There are NO mutable
+# module globals: callers resolve an immutable Store via resolve_store()
+# and pass it to cmd_*(args, store). store=None resolves flags > env vars
+# (TODO_TRACKER_DIR / TODO_FILE) > cwd-relative defaults at call time.
 DEFAULT_TODO_FILE = 'todo.txt'
 DEFAULT_DONE_FILE = 'done.txt'
 DEFAULT_ISSUES_DIR = '.issues'
 
-TODO_FILE = DEFAULT_TODO_FILE
-DONE_FILE = DEFAULT_DONE_FILE
-ISSUES_DIR = DEFAULT_ISSUES_DIR
+if IS_PY3:
+    _STORE_STRING_TYPES = (str,)
+else:
+    _STORE_STRING_TYPES = (basestring,)  # noqa: F821
 
 
-def apply_store(dir_value=None, file_value=None):
-    """Resolve the store bundle (ADR-0017) and mutate the module constants.
+class Store(object):
+    """Resolved store bundle (ADR-0021): three read-only paths.
+
+    Immutable by design: the old mutable module globals allowed one
+    in-process caller to redirect every other caller's writes. Build a
+    new Store (or call resolve_store) instead of mutating one.
+    """
+    __slots__ = ('_todo_path', '_done_path', '_issues_dir')
+
+    def __init__(self, todo_path, done_path, issues_dir):
+        for name, value in (('todo_path', todo_path),
+                            ('done_path', done_path),
+                            ('issues_dir', issues_dir)):
+            assert isinstance(value, _STORE_STRING_TYPES), (
+                'Store {} must be text, got {!r} (type {})'.format(
+                    name, value, type(value).__name__))
+            assert value, 'Store {} must be non-empty'.format(name)
+        object.__setattr__(self, '_todo_path', todo_path)
+        object.__setattr__(self, '_done_path', done_path)
+        object.__setattr__(self, '_issues_dir', issues_dir)
+
+    def __setattr__(self, name, value):
+        raise AttributeError(
+            'Store is immutable; build a new Store (attempted to set {!r})'.format(name))
+
+    @property
+    def todo_path(self):
+        return self._todo_path
+
+    @property
+    def done_path(self):
+        return self._done_path
+
+    @property
+    def issues_dir(self):
+        return self._issues_dir
+
+    def __eq__(self, other):
+        if not isinstance(other, Store):
+            return NotImplemented
+        return ((self._todo_path, self._done_path, self._issues_dir) ==
+                (other._todo_path, other._done_path, other._issues_dir))
+
+    def __ne__(self, other):
+        eq = self.__eq__(other)
+        if eq is NotImplemented:
+            return NotImplemented
+        return not eq
+
+    def __hash__(self):
+        return hash((self._todo_path, self._done_path, self._issues_dir))
+
+    def __repr__(self):
+        return 'Store({!r}, {!r}, {!r})'.format(
+            self._todo_path, self._done_path, self._issues_dir)
+
+
+def resolve_store(dir_value=None, file_value=None):
+    """Resolve the store bundle (ADR-0017) into an immutable Store.
 
     Precedence: CLI flags (dir_value / file_value) > env vars
     (TODO_TRACKER_DIR / TODO_FILE) > defaults. A --file FULL PATH implies
@@ -361,23 +419,22 @@ def apply_store(dir_value=None, file_value=None):
         # location is stable regardless of later cwd changes.
         dir_val = os.path.abspath(dir_val)
     else:
-        # No explicit dir: keep the constants RELATIVE (cwd-relative) so
-        # they follow the process cwd, as they always have.
-        dir_val = None
-
-    global TODO_FILE, DONE_FILE, ISSUES_DIR
-    if dir_val is None:
-        TODO_FILE = todo_name
-        DONE_FILE = DEFAULT_DONE_FILE
-        ISSUES_DIR = DEFAULT_ISSUES_DIR
-    else:
-        TODO_FILE = os.path.join(dir_val, todo_name)
-        DONE_FILE = os.path.join(dir_val, DEFAULT_DONE_FILE)
-        ISSUES_DIR = os.path.join(dir_val, DEFAULT_ISSUES_DIR)
+        # No explicit dir: keep the paths RELATIVE (cwd-relative) so they
+        # follow the process cwd, as they always have.
+        return Store(todo_name, DEFAULT_DONE_FILE, DEFAULT_ISSUES_DIR)
+    return Store(os.path.join(dir_val, todo_name),
+                 os.path.join(dir_val, DEFAULT_DONE_FILE),
+                 os.path.join(dir_val, DEFAULT_ISSUES_DIR))
 
 
-if os.environ.get('TODO_TRACKER_DIR') or os.environ.get('TODO_FILE'):
-    apply_store()
+def _get_store(store):
+    """Return an explicit Store, or resolve one from env/cwd when None."""
+    if store is None:
+        return resolve_store()
+    assert isinstance(store, Store), (
+        'store must be a todo.Store or None, got {!r} (type {})'.format(
+            store, type(store).__name__))
+    return store
 
 HEX_RE = re.compile(r'^[0-9a-fA-F]+$')
 
@@ -405,15 +462,16 @@ PRIORITY_RANGE_RE = re.compile(r'^([A-Z])-([A-Z])$')
 PRIORITY_BOUND_RE = re.compile(r'^([A-Z])([+-])$')
 PRIORITY_FILTER_SHAPES = "C, A-C, C+, C- (A is highest)"
 
-def ensure_environment():
+def ensure_environment(store=None):
     # ADR-0017: the store dir may not exist yet (e.g. --dir ~/notes/empty);
     # auto-create it (mkdir -p semantics) - a missing dir is a valid empty
     # tracker. os.makedirs creates parents too.
-    if not os.path.exists(ISSUES_DIR):
-        os.makedirs(ISSUES_DIR)
-    for filepath in [TODO_FILE, DONE_FILE]:
+    store = _get_store(store)
+    if not os.path.exists(store.issues_dir):
+        os.makedirs(store.issues_dir)
+    for filepath in [store.todo_path, store.done_path]:
         if not os.path.exists(filepath):
-            # Empty file: no text written, encoding irrelevant; bytes
+            # Empty text written, encoding irrelevant; bytes
             # mode keeps this py2/py3 identical.
             with open(filepath, 'wb') as f:
                 pass
@@ -499,12 +557,12 @@ def _fail(msg):
 # by bare token; use hash:<hex> for those.
 # ---------------------------------------------------------------------------
 
-def _glob_hash_prefix(prefix):
+def _glob_hash_prefix(prefix, store):
     # Hash tokens live in todo.txt/done.txt lines; the .issues/<hash>/
     # directory is lazily created storage and may not exist. Match
     # against hash: tokens instead of globbing directories.
     matches = []
-    for filepath in [TODO_FILE, DONE_FILE]:
+    for filepath in [store.todo_path, store.done_path]:
         if not os.path.exists(filepath):
             continue
         with _open_read_text(filepath) as f:
@@ -534,10 +592,10 @@ def _title_from_line(line):
         parts.pop(0)
     return ' '.join(parts)
 
-def _title_matches(token):
+def _title_matches(token, store):
     # Case-insensitive substring match against active todo.txt titles only.
     matches = []
-    for raw in _read_text_lines(TODO_FILE):
+    for raw in _read_text_lines(store.todo_path):
         line = raw.strip()
         if not line:
             continue
@@ -566,9 +624,9 @@ def _fail_ambiguous(token, hash_matches, title_matches):
             _print_encoded("    - '{}' {}".format(m['title'], suffix), stream=sys.stderr)
     sys.exit(1)
 
-def _pick_title_match(args, token, matches):
+def _pick_title_match(args, token, matches, store):
     if not matches:
-        _fail("No issue found matching title substring '{}' in {}".format(token, TODO_FILE))
+        _fail("No issue found matching title substring '{}' in {}".format(token, store.todo_path))
     if len(matches) > 1:
         _fail_ambiguous(token, [], matches)
     line = matches[0]['line']
@@ -578,7 +636,7 @@ def _pick_title_match(args, token, matches):
     _trace(args, "resolve: '{}' -> {} via title".format(token, h))
     return h
 
-def _in_range_line(token):
+def _in_range_line(token, store):
     """Return the raw stripped line for an in-range all-digit token, else None.
 
     Out-of-range means 'not a line number' (todo.txt stays small); the
@@ -586,87 +644,89 @@ def _in_range_line(token):
     """
     if not DIGITS_RE.match(token):
         return None
-    lines = _read_text_lines(TODO_FILE)
+    lines = _read_text_lines(store.todo_path)
     n = int(token)
     if n < 1 or n > len(lines):
         return None
     return lines[n - 1].strip()
 
-def _resolve_line_number(args, token):
-    line = _in_range_line(token)
+def _resolve_line_number(args, token, store):
+    line = _in_range_line(token, store)
     if line is None:
         _trace(args, "resolve: '{}' out of range; not a line number".format(token))
         return None
     h = _hash_of_line(line)
     if not h:
-        _fail("line {} in {} has no hash: token: {}".format(token, TODO_FILE, line))
+        _fail("line {} in {} has no hash: token: {}".format(token, store.todo_path, line))
     _trace(args, "resolve: '{}' -> {} via line number".format(token, h))
     return h
 
-def _resolve_hash_form(args, prefix, explicit):
-    matches = _glob_hash_prefix(prefix)
+def _resolve_hash_form(args, prefix, explicit, store):
+    matches = _glob_hash_prefix(prefix, store)
     # Distinct hashes matching this prefix.
     hashes = []
     for h, _line in matches:
         if h not in hashes:
             hashes.append(h)
     if len(hashes) > 1:
-        _fail_ambiguous(prefix, hashes, _title_matches(prefix))
+        _fail_ambiguous(prefix, hashes, _title_matches(prefix, store))
     if len(hashes) == 1:
         full_hash = hashes[0]
         if not explicit:
-            titles = _title_matches(prefix)
+            titles = _title_matches(prefix, store)
             if titles:
                 names = ", ".join("'{}'".format(m['title']) for m in titles)
                 print("Note: '{}' resolved via hash {} (also matches title(s): {})".format(prefix, full_hash, names))
         _trace(args, "resolve: '{}' -> {} via hash prefix".format(prefix, full_hash))
         return full_hash
     # Zero hash matches: fall through to title matching.
-    titles = _title_matches(prefix)
+    titles = _title_matches(prefix, store)
     if titles:
-        return _pick_title_match(args, prefix, titles)
+        return _pick_title_match(args, prefix, titles, store)
     _fail("No issue found matching hash prefix or title '{}'".format(prefix))
 
-def resolve_identifier(args, token):
+def resolve_identifier(args, token, store=None):
+    store = _get_store(store)
     _trace(args, "resolve: token '{}'".format(token))
     if token.startswith('hash:'):
-        return _resolve_hash_form(args, token[len('hash:'):], explicit=True)
+        return _resolve_hash_form(args, token[len('hash:'):], explicit=True, store=store)
     if DIGITS_RE.match(token):
         # In-range all-digit tokens are Index line numbers. Out-of-range
         # (todo.txt is small) means 'not a line number': fall through to
         # hash prefix, then title (ADR-0002).
-        resolved = _resolve_line_number(args, token)
+        resolved = _resolve_line_number(args, token, store)
         if resolved is not None:
             return resolved
         if HEX_RE.match(token):
-            return _resolve_hash_form(args, token, explicit=False)
-        return _pick_title_match(args, token, _title_matches(token))
+            return _resolve_hash_form(args, token, explicit=False, store=store)
+        return _pick_title_match(args, token, _title_matches(token, store), store)
     if HEX_RE.match(token):
-        return _resolve_hash_form(args, token, explicit=False)
-    return _pick_title_match(args, token, _title_matches(token))
+        return _resolve_hash_form(args, token, explicit=False, store=store)
+    return _pick_title_match(args, token, _title_matches(token, store), store)
 
 # ---------------------------------------------------------------------------
 
-def _ensure_issue_dir(issue_hash):
+def _ensure_issue_dir(issue_hash, store):
     # Lazily create the hash directory; nothing is created for a
     # description-less issue until a comment, edit, or description exists.
-    issue_dir = os.path.join(ISSUES_DIR, issue_hash)
+    issue_dir = os.path.join(store.issues_dir, issue_hash)
     if not os.path.exists(issue_dir):
         os.makedirs(issue_dir)
     return issue_dir
 
-def cmd_add(args):
-    ensure_environment()
+def cmd_add(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
     # ADR-0003: add mints with the same uniqueness retry as 'hash' and
     # close-time minting. 'taken' must be read before the new line exists.
-    issue_hash = mint_hash_unique(args.title, _all_hash_tokens())
+    issue_hash = mint_hash_unique(args.title, _all_hash_tokens(store))
     today = datetime.date.today().isoformat()
 
     # Only a description warrants a Details Directory and issue.md.
     # Title-only issues index in todo.txt alone; comment/edit bootstrap
     # the directory lazily.
     if args.description:
-        issue_dir = _ensure_issue_dir(issue_hash)
+        issue_dir = _ensure_issue_dir(issue_hash, store)
         with _open_write_text(os.path.join(issue_dir, 'issue.md')) as f:
             f.write(_to_text(args.description))
     else:
@@ -682,7 +742,7 @@ def cmd_add(args):
     # invalidated any remembered line number. (A line number is only
     # stable while the issue stays open: close removes its line and
     # shifts later numbers; hand edits can renumber too.)
-    line_number = append_index_line(new_line)
+    line_number = append_index_line(new_line, store)
     print("Created issue [{}] at line {}: '{}'".format(issue_hash, line_number, args.title))
 
 def format_index_line(title, issue_hash, priority=None, project=None,
@@ -704,36 +764,38 @@ def format_index_line(title, issue_hash, priority=None, project=None,
         line_parts.append(context if context.startswith('@') else "@{}".format(context))
     return " ".join(line_parts)
 
-def append_index_line(line):
+def append_index_line(line, store=None):
     """Append one line to the Index and return its 1-based line number.
 
     ADR-0004: append (never prepend) so existing line numbers stay stable
     for life. A hand-written last line without a trailing newline is not
     glued onto the new line.
     """
+    store = _get_store(store)
     if not line.endswith('\n'):
         line += '\n'
-    existing = _read_text_strict(TODO_FILE)
+    existing = _read_text_strict(store.todo_path)
     if existing and not existing.endswith('\n'):
         existing += '\n'
     # Encode the WHOLE new content before opening the file: an
     # unencodable char must fail without truncating the Index (the
     # whole-file text-mode rewrite used to leave it at 0 bytes).
-    _write_text_bytes(TODO_FILE, existing + line)
+    _write_text_bytes(store.todo_path, existing + line)
     return existing.count('\n') + 1
 
 def format_archive_line(index_line, date=None):
     """Format an Archive line: 'x <completion-date> <index line>' (ADR-0004)."""
     return "x {} {}".format(date or datetime.date.today().isoformat(), index_line)
 
-def append_done_line(line):
+def append_done_line(line, store=None):
     """Append one line to the Archive (done.txt)."""
+    store = _get_store(store)
     if not line.endswith('\n'):
         line += '\n'
     # Bytes append (encoded up front): never rewrite existing Archive
     # bytes, so an encoding failure cannot corrupt prior lines.
     data = _tolerant_encode(line) if _tolerant() else line.encode(ENCODING)
-    with open(DONE_FILE, 'ab') as f:
+    with open(store.done_path, 'ab') as f:
         f.write(data)
 
 def _archive_body(line):
@@ -845,9 +907,10 @@ def _sort_rows(args, rows, sort_field, reverse):
         len(rows), sort_field, " (reversed)" if reverse else "", len(bucket)))
     return [(index, line) for _key, index, line in sortable] + bucket
 
-def cmd_list(args):
-    ensure_environment()
-    target_file = DONE_FILE if args.closed else TODO_FILE
+def cmd_list(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
+    target_file = store.done_path if args.closed else store.todo_path
     status_label = "Closed" if args.closed else "Open"
 
     if args.priority_filter is not None:
@@ -890,13 +953,14 @@ def find_line_by_hash(filepath, target_hash):
             return line.strip()
     return None
 
-def cmd_show(args):
-    ensure_environment()
-    full_hash = resolve_identifier(args, args.identifier)
-    issue_dir = os.path.join(ISSUES_DIR, full_hash)
+def cmd_show(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
+    full_hash = resolve_identifier(args, args.identifier, store)
+    issue_dir = os.path.join(store.issues_dir, full_hash)
 
     # Locate index line in todo.txt or done.txt
-    index_line = find_line_by_hash(TODO_FILE, full_hash) or find_line_by_hash(DONE_FILE, full_hash)
+    index_line = find_line_by_hash(store.todo_path, full_hash) or find_line_by_hash(store.done_path, full_hash)
 
     print("==================================================")
     print("Issue Hash : {}".format(full_hash))
@@ -935,8 +999,9 @@ def cmd_show(args):
 
 DASH_MARKER = '-'
 
-def cmd_comment(args):
-    ensure_environment()
+def cmd_comment(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
     # nargs='+' means shell word-splitting (e.g. `cat f` unquoted) shows
     # up here as a list instead of an argparse usage error (hash:d2b6b1cf
     # case 2). Fail loudly with a hint rather than silently joining; see
@@ -956,7 +1021,7 @@ def cmd_comment(args):
                              "or pipe it via '-'; joining extras is deferred "
                              "(hash:6e4084b4)".format(len(args.text)))
     args.text = args.text[0]
-    full_hash = resolve_identifier(args, args.identifier)
+    full_hash = resolve_identifier(args, args.identifier, store)
 
     # Dash Marker (docs/plans/comment-stdin.md): '-' as the text arg
     # means read the comment body from Standard Input. Conflict check
@@ -981,7 +1046,7 @@ def cmd_comment(args):
     else:
         body = args.text.encode('utf-8')
 
-    issue_dir = _ensure_issue_dir(full_hash)
+    issue_dir = _ensure_issue_dir(full_hash, store)
     comments_dir = os.path.join(issue_dir, 'comments')
     if not os.path.exists(comments_dir):
         os.makedirs(comments_dir)
@@ -1003,29 +1068,30 @@ def _warn_renumbered(lines_before, n):
     if n <= len(lines_before) - 1:
         print("Note: {} open line(s) renumbered (later line numbers shifted up by one).".format(len(lines_before) - n))
 
-def cmd_close(args):
-    ensure_environment()
+def cmd_close(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
     # Close-only exception for no-hash manual lines (ADR-0002): resolve
     # by line number first; if the line has no hash: token, mint a hash
     # at close time so the archived line is addressable in done.txt.
-    raw_line = _in_range_line(args.identifier)
+    raw_line = _in_range_line(args.identifier, store)
     if raw_line and not _hash_of_line(raw_line):
         title = _title_from_line(raw_line)
-        full_hash = mint_hash_unique(title, _all_hash_tokens())
+        full_hash = mint_hash_unique(title, _all_hash_tokens(store))
         minted = format_archive_line("{} hash:{}".format(raw_line, full_hash)) + "\n"
-        lines = _read_text_lines(TODO_FILE)
+        lines = _read_text_lines(store.todo_path)
         n = int(args.identifier)
         new_todo_lines = lines[:n - 1] + lines[n:]
-        _write_lines_bytes(TODO_FILE, new_todo_lines)
-        append_done_line(minted)
+        _write_lines_bytes(store.todo_path, new_todo_lines)
+        append_done_line(minted, store)
         _trace(args, "close: minted hash {} for no-hash line {}".format(full_hash, n))
         print("Closed and archived issue [{}] (hash minted at close)".format(full_hash))
         _warn_renumbered(lines, n)
         return
-    full_hash = resolve_identifier(args, args.identifier)
+    full_hash = resolve_identifier(args, args.identifier, store)
 
     # Read todo.txt, find line, remove, and append to done.txt with 'x YYYY-MM-DD'
-    lines = _read_text_lines(TODO_FILE)
+    lines = _read_text_lines(store.todo_path)
 
     new_todo_lines = []
     matched_line = None
@@ -1041,12 +1107,12 @@ def cmd_close(args):
             new_todo_lines.append(line)
 
     if not matched_line:
-        _print_encoded("Error: Issue hash '{}' not found in active {} (might already be closed).".format(full_hash, TODO_FILE), stream=sys.stderr)
+        _print_encoded("Error: Issue hash '{}' not found in active {} (might already be closed).".format(full_hash, store.todo_path), stream=sys.stderr)
         sys.exit(1)
 
-    _write_lines_bytes(TODO_FILE, new_todo_lines)
+    _write_lines_bytes(store.todo_path, new_todo_lines)
 
-    append_done_line(matched_line)
+    append_done_line(matched_line, store)
 
     print("Closed and archived issue [{}]".format(full_hash))
     _warn_renumbered(lines, matched_line_no)
@@ -1070,9 +1136,9 @@ def _read_raw_lines(filepath):
 def _write_raw_lines(filepath, lines):
     _write_lines_bytes(filepath, lines)
 
-def _all_hash_tokens():
+def _all_hash_tokens(store):
     taken = set()
-    for filepath in (TODO_FILE, DONE_FILE):
+    for filepath in (store.todo_path, store.done_path):
         if not os.path.exists(filepath):
             continue
         for line in _read_text_lines(filepath):
@@ -1086,7 +1152,7 @@ def _unhashed_line_numbers(lines):
     return [n for n, line in enumerate(lines, 1)
             if line.strip() and not _hash_of_line(line)]
 
-def _mint_targets(args, lines):
+def _mint_targets(args, lines, store):
     """Return the 1-based line numbers to mint (ADR-0003)."""
     if args.identifier is None:
         return _unhashed_line_numbers(lines)
@@ -1096,30 +1162,31 @@ def _mint_targets(args, lines):
         if 1 <= n <= len(lines):
             raw = lines[n - 1].strip()
             if not raw:
-                _fail("line {} in {} is blank".format(token, TODO_FILE))
+                _fail("line {} in {} is blank".format(token, store.todo_path))
             existing = _hash_of_line(raw)
             if existing:
-                _fail("line {} in {} already has hash:{}".format(token, TODO_FILE, existing))
+                _fail("line {} in {} already has hash:{}".format(token, store.todo_path, existing))
             return [n]
         _trace(args, "hash: line {} out of range; trying title".format(token))
     matches = [(n, line) for n, line in enumerate(lines, 1)
                if line.strip() and not _hash_of_line(line)
                and token.lower() in _title_from_line(line.strip()).lower()]
     if not matches:
-        _fail("no Unhashed Line matching '{}' in {}".format(token, TODO_FILE))
+        _fail("no Unhashed Line matching '{}' in {}".format(token, store.todo_path))
     if len(matches) > 1:
         _fail_ambiguous(token, [], [{'title': _title_from_line(l.strip()), 'line': l.strip()}
                                     for _n, l in matches])
     return [matches[0][0]]
 
-def cmd_hash(args):
-    ensure_environment()
-    lines = _read_raw_lines(TODO_FILE)
-    targets = _mint_targets(args, lines)
+def cmd_hash(args, store=None):
+    store = _get_store(store)
+    ensure_environment(store)
+    lines = _read_raw_lines(store.todo_path)
+    targets = _mint_targets(args, lines, store)
     if not targets:
-        print("nothing to mint ({} has no Unhashed Lines)".format(TODO_FILE))
+        print("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path))
         return
-    taken = _all_hash_tokens()
+    taken = _all_hash_tokens(store)
     minted = []
     for n in targets:
         line = lines[n - 1]
@@ -1132,12 +1199,12 @@ def cmd_hash(args):
         minted.append((n, new_hash, title))
         _trace(args, "hash: line {} -> {}".format(n, new_hash))
     if not minted:
-        print("nothing to mint ({} has no Unhashed Lines)".format(TODO_FILE))
+        print("nothing to mint ({} has no Unhashed Lines)".format(store.todo_path))
         return
-    _write_raw_lines(TODO_FILE, lines)
+    _write_raw_lines(store.todo_path, lines)
     for n, new_hash, title in minted:
         print("line {}: hash:{} <- {}".format(n, new_hash, title))
-    print("Minted {} hash(es) in {}".format(len(minted), TODO_FILE))
+    print("Minted {} hash(es) in {}".format(len(minted), store.todo_path))
 
 def _which(program):
     # shutil.which is Python 3 only; minimal stdlib equivalent for py2/3.
@@ -1177,21 +1244,22 @@ def _editor_launch_disabled():
     # No value parsing: '0' or 'false' also suppress; unset to re-enable.
     return bool(os.environ.get('TODO_NO_EDITOR'))
 
-def cmd_edit(args):
+def cmd_edit(args, store=None):
     # Checked BEFORE any side effect: a suppressed launch must not create
     # a Details Directory or a bootstrap issue.md.
     if _editor_launch_disabled():
         _fail("editor launch disabled by $TODO_NO_EDITOR"
               " (unset it to launch an editor)")
-    ensure_environment()
-    full_hash = resolve_identifier(args, args.identifier)
+    store = _get_store(store)
+    ensure_environment(store)
+    full_hash = resolve_identifier(args, args.identifier, store)
     # Bootstrap: a description-less issue has no Details Directory yet;
     # editing is exactly when the description gets written.
-    issue_dir = _ensure_issue_dir(full_hash)
+    issue_dir = _ensure_issue_dir(full_hash, store)
     issue_md_path = os.path.join(issue_dir, 'issue.md')
     if not os.path.exists(issue_md_path):
         with _open_write_text(issue_md_path) as f:
-            line = find_line_by_hash(TODO_FILE, full_hash) or find_line_by_hash(DONE_FILE, full_hash)
+            line = find_line_by_hash(store.todo_path, full_hash) or find_line_by_hash(store.done_path, full_hash)
             title = _title_from_line(line) if line else full_hash
             f.write("# {}\n".format(title))
 
@@ -1216,7 +1284,7 @@ def main():
     common.add_argument('--verbose', action='store_true', default=False,
                         help='Trace-level output for major steps')
     # ADR-0017: store location. Flags override env vars (TODO_TRACKER_DIR /
-    # TODO_FILE), which override the defaults. See apply_store().
+    # TODO_FILE), which override the defaults. See resolve_store().
     common.add_argument('--dir', default=None, metavar='DIR',
                         help='Store directory (todo.txt, done.txt, .issues/ '
                              'live here); env TODO_TRACKER_DIR overrides')
@@ -1303,24 +1371,24 @@ def main():
     if isinstance(getattr(args, 'text', None), list):
         args.text = [_to_text(_t) for _t in args.text]
 
-    # ADR-0017: apply store location (flags > env vars > defaults) before
-    # any command touches the store.
-    apply_store(dir_value=args.dir, file_value=args.file)
+    # ADR-0017: resolve store location (flags > env vars > defaults)
+    # before any command touches the store.
+    store = resolve_store(dir_value=args.dir, file_value=args.file)
 
     if args.command == 'add':
-        cmd_add(args)
+        cmd_add(args, store)
     elif args.command == 'list':
-        cmd_list(args)
+        cmd_list(args, store)
     elif args.command == 'show':
-        cmd_show(args)
+        cmd_show(args, store)
     elif args.command == 'comment':
-        cmd_comment(args)
+        cmd_comment(args, store)
     elif args.command == 'close':
-        cmd_close(args)
+        cmd_close(args, store)
     elif args.command == 'edit':
-        cmd_edit(args)
+        cmd_edit(args, store)
     elif args.command == 'hash':
-        cmd_hash(args)
+        cmd_hash(args, store)
     else:
         parser.print_help()
 

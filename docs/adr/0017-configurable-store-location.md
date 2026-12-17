@@ -40,6 +40,12 @@ helper after their own `parse_args`. Webui and md2todo also get the
 same `--dir`/`--file` flags (webui already follows the flag+env
 override convention via `--listen-address`/`LISTEN_ADDRESS`).
 
+*Superseded in part by ADR-0021 (2026-12-17): the store is now an
+explicit immutable `todo.Store` returned by `todo.resolve_store()` and
+passed to `cmd_*(args, store)`; the module constants and
+`apply_store()` are removed. The bundle model, flags, precedence, and
+auto-creation below are unchanged.*
+
 **Consequence for md2todo.py:** its positional argument is renamed
 from `file` to `input` (breaking change to its CLI) so `--file` is
 unambiguous there.

@@ -419,23 +419,23 @@ def build_plan(lines):
 # Writing
 # ---------------------------------------------------------------------------
 
-def _issue_md_path(issue_hash):
-    return os.path.join(todo.ISSUES_DIR, issue_hash, 'issue.md')
+def _issue_md_path(issue_hash, store):
+    return os.path.join(store.issues_dir, issue_hash, 'issue.md')
 
-def _write_issue_md(issue_hash, text):
-    issue_dir = os.path.join(todo.ISSUES_DIR, issue_hash)
+def _write_issue_md(issue_hash, text, store):
+    issue_dir = os.path.join(store.issues_dir, issue_hash)
     if not os.path.exists(issue_dir):
         os.makedirs(issue_dir)
-    with io.open(_issue_md_path(issue_hash), 'w', encoding='utf-8') as f:
+    with io.open(_issue_md_path(issue_hash, store), 'w', encoding='utf-8') as f:
         f.write(text)
 
-def _next_index_line_number():
+def _next_index_line_number(store):
     """Predict the line append_index_line would use (ADR-0004 append)."""
-    if not os.path.exists(todo.TODO_FILE):
+    if not os.path.exists(store.todo_path):
         return 1
     # Canonical UTF-8 read (ADR-0019): counting lines must not depend
     # on the locale encoding (cp1252 on Windows py2/py3).
-    existing = todo._read_text_strict(todo.TODO_FILE)
+    existing = todo._read_text_strict(store.todo_path)
     if existing and not existing.endswith('\n'):
         existing += '\n'
     return existing.count('\n') + 1
@@ -454,11 +454,11 @@ def _generate_title_hash(title):
     return hasher.hexdigest()[:8]
 
 
-def run_import(plan, args, dry_run):
+def run_import(plan, args, dry_run, store):
     """Mint, write issue.md / Index / Archive lines; return the counters."""
-    taken = todo._all_hash_tokens()
+    taken = todo._all_hash_tokens(store)
     preexisting = set(taken)
-    next_line = _next_index_line_number()
+    next_line = _next_index_line_number(store)
     counts = {'open': 0, 'closed': 0, 'issue_md': 0}
     for item in plan:
         # Hash is minted from the TRUNCATED title: the Index line is the
@@ -494,25 +494,25 @@ def run_import(plan, args, dry_run):
             if item['open']:
                 print("would create (open) line {}: {}".format(next_line, item['index_title']))
             else:
-                print("would create (closed) -> {}: {}".format(todo.DONE_FILE, item['index_title']))
+                print("would create (closed) -> {}: {}".format(store.done_path, item['index_title']))
             if item['issue_md'] is not None:
-                print("would create issue.md: {}".format(_issue_md_path(issue_hash)))
+                print("would create issue.md: {}".format(_issue_md_path(issue_hash, store)))
             if item['originally_checked']:
                 print("  (would record '{}' in issue.md)".format(ORIGINALLY_CHECKED_LINE))
             if item['open']:
                 next_line += 1
         else:
             if item['issue_md'] is not None:
-                _write_issue_md(issue_hash, item['issue_md'])
-                print("wrote {}".format(_issue_md_path(issue_hash)))
+                _write_issue_md(issue_hash, item['issue_md'], store)
+                print("wrote {}".format(_issue_md_path(issue_hash, store)))
             if item['open']:
-                number = todo.append_index_line(index_line)
+                number = todo.append_index_line(index_line, store)
                 print("created (open) line {}: '{}' hash:{}".format(
                     number, item['index_title'], issue_hash))
             else:
-                todo.append_done_line(todo.format_archive_line(index_line))
+                todo.append_done_line(todo.format_archive_line(index_line), store)
                 print("created (closed) -> {}: '{}' hash:{}".format(
-                    todo.DONE_FILE, item['index_title'], issue_hash))
+                    store.done_path, item['index_title'], issue_hash))
         counts['open' if item['open'] else 'closed'] += 1
         if item['issue_md'] is not None:
             counts['issue_md'] += 1
@@ -528,7 +528,7 @@ def build_parser():
         description='Import a GFM task list into the tracker (ADR-0006)')
     parser.add_argument('input', help='GFM markdown file with a task list (exactly one)')
     # ADR-0017: store location. Flags override env vars (TODO_TRACKER_DIR /
-    # TODO_FILE), which override the defaults. See todo.apply_store().
+    # TODO_FILE), which override the defaults. See todo.resolve_store().
     parser.add_argument('--dir', default=None, metavar='DIR',
                         help='Store directory (todo.txt, done.txt, .issues/ '
                              'live here); env TODO_TRACKER_DIR overrides')
@@ -563,7 +563,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     # ADR-0017: resolve store location (flags > env vars > defaults)
     # before touching the store.
-    todo.apply_store(dir_value=args.dir, file_value=args.file)
+    store = todo.resolve_store(dir_value=args.dir, file_value=args.file)
     if args.flatten:
         # The name is locked by ADR-0006 so a later version cannot be
         # forced to pick a different flag.
@@ -587,8 +587,8 @@ def main(argv=None):
     _report_warnings(warnings, args.input)
     todo._trace(args, "md2todo: {} issue(s) planned, dry_run={}".format(len(plan), args.dry_run))
     if not args.dry_run:
-        todo.ensure_environment()
-    counts = run_import(plan, args, args.dry_run)
+        todo.ensure_environment(store)
+    counts = run_import(plan, args, args.dry_run, store)
     verb = "would import" if args.dry_run else "imported"
     print("{} {} issue(s): {} open, {} closed; {} issue.md file(s)".format(
         verb, len(plan), counts['open'], counts['closed'], counts['issue_md']))
