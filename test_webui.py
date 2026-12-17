@@ -131,7 +131,7 @@ class TestWebUI(unittest.TestCase):
         self.assertIn('<pre class="md">plain comment</pre>', text)
         self.assertIn('src="/static/markdown-it-14.1.0.min.js"', text)
         self.assertIn('src="/static/highlight-11.9.0.min.js"', text)
-        self.assertIn('src="/static/webui.js"', text)
+        self.assertIn('src="/static/webui.js?v=', text)
         # Metadata block (hash/index line) is NOT markdown-rendered.
         self.assertIn('<pre>Issue Hash :', text)
         self.assertNotIn('<pre class="md">Issue Hash', text)
@@ -162,7 +162,7 @@ class TestWebUI(unittest.TestCase):
         status, headers, body = _call(_environ('/'))
         text = body.decode('utf-8')
         self.assertIn('src="/static/highlight-11.9.0.min.js"', text)
-        self.assertIn('src="/static/webui.js"', text)
+        self.assertIn('src="/static/webui.js?v=', text)
         self.assertNotIn('markdown-it', text)
         self.assertNotIn('<pre class="md"', text)
         for path in ('/show/abc', '/nope'):
@@ -211,8 +211,8 @@ class TestWebUI(unittest.TestCase):
         self.assertNotIn('Closed Issues', text)
 
     def test_index_copy_button_on_hashed_rows(self):
-        # ADR-0011: copy button per hashed row (hover-reveal), copied
-        # text is the hash: token from the data-copy attribute.
+        # ADR-0011 (amended by ADR-0020): copy button per hashed row,
+        # always visible; copied text is the hash: token from data-copy.
         h = self._add('copy issue')
         status, headers, body = _call(_environ('/'))
         self.assertEqual(status, '200 OK')
@@ -252,8 +252,8 @@ class TestWebUI(unittest.TestCase):
         self.assertIn('data-copy="hash:{}"'.format(h), text)
 
     def test_copy_button_nojs_fallback(self):
-        # No-JS users: the button is a plain span (hover-reveal shows
-        # nothing without JS); the copied text is still in the markup.
+        # No-JS users: the button is a plain span (always visible; JS
+        # only adds the click handler); copied text is still in markup.
         h = self._add('nojs issue')
         status, headers, body = _call(_environ('/'))
         self.assertEqual(status, '200 OK')
@@ -266,22 +266,100 @@ class TestWebUI(unittest.TestCase):
         self.assertIn('&#x29C9;</span>', text)
 
     def test_show_page_copy_button_always_visible(self):
-        # ADR-0011: copy buttons are always visible by default; only
-        # table rows (the / list page) hover-reveal.
+        # ADR-0011 as amended by ADR-0020: copy buttons are always
+        # visible on all devices, including table rows (no hover-reveal).
         h = self._add('show copy issue')
         status, headers, body = _call(_environ('/show/' + h))
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
         self.assertIn('data-copy="hash:{}"'.format(h), text)
         self.assertIn('.copy-btn { display: inline;', text)
-        self.assertIn('tr .copy-btn { display: none; }', text)
+        self.assertNotIn('tr .copy-btn { display: none; }', text)
+        self.assertNotIn('tr:hover .copy-btn', text)
         self.assertNotIn('copy-btn-always', text)
+
+    def test_index_copy_button_visible_on_list_rows(self):
+        # hash:0649b64e: touch devices have no hover, so list-row copy
+        # buttons are always visible (ADR-0020 amends ADR-0011).
+        self._add('touch copy issue')
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertNotIn('tr:hover .copy-btn', text)
+        self.assertNotIn('tr .copy-btn { display: none; }', text)
+
+    def test_index_sortable_headers_and_cells(self):
+        # ADR-0020: four columns (Line, Priority, Date, Issue); Priority,
+        # Date and Line headers are sortable; Priority/Date cells are
+        # emitted empty and filled by webui.js.
+        self._add('sortable issue')
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('<th class="sortable" data-sort="index">Line</th>', text)
+        self.assertIn('<th class="sortable" data-sort="priority">Priority ', text)
+        self.assertIn('<th class="sortable" data-sort="date">Date ', text)
+        self.assertIn('<th>Issue</th>', text)
+        self.assertIn('<td class="prio"></td><td class="date"></td>'
+                      '<td class="issue">', text)
+        # Explicit thead/tbody: bare <tr> under <table> is wrapped by the
+        # browser, and the old JS table.children scan found zero rows
+        # (blank cells, no click handlers, no console errors).
+        self.assertIn('</tr></thead><tbody><tr><td>', text)
+        self.assertIn('</tbody></table>', text)
+
+    def test_index_done_table_has_sortable_headers(self):
+        # ADR-0020: the closed table has its own sortable headers.
+        h = self._add('doomed sort issue')
+        todo.cmd_close(_ns(identifier=h, verbose=False))
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        done_part = text[text.rindex('Closed Issues'):]
+        self.assertIn('<th class="sortable" data-sort="priority">', done_part)
+        self.assertIn('<th class="sortable" data-sort="date">', done_part)
+
+    def test_webui_js_has_sorting_code(self):
+        # ADR-0020: sorting lives in webui.js (client-side only).
+        js_path = os.path.join(os.path.dirname(
+            os.path.abspath(todo_webui.__file__)), 'webui.js')
+        with open(js_path) as f:
+            js = f.read()
+        self.assertIn('initSorting', js)
+        self.assertIn('data-sort', js)
+        self.assertIn('aria-sort', js)
+        # Regression: never scan table.children for rows (browsers insert
+        # an implicit <tbody>, so children is [tbody] -> zero rows found,
+        # blank Priority/Date cells and no click handlers).
+        self.assertNotIn('table.children', js)
+        self.assertIn('table.rows', js)
+        self.assertIn('function dataRows', js)
+
+    def test_bootstrap_script_url_is_content_versioned(self):
+        # Regression: a browser kept the old cached webui.js (max-age=3600
+        # from before the sort feature) against the new HTML: blank
+        # Priority/Date cells, no click handlers, no console error. The
+        # script URL now carries a content hash so any edit forces a fetch.
+        self._add('versioned script issue')
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        import re
+        m = re.search(r'src="/static/webui\.js\?v=([0-9a-f]{8})"', text)
+        self.assertIsNotNone(m, 'script URL must carry ?v=<8 hex>')
+        expected = todo_webui._bootstrap_version()
+        self.assertEqual(m.group(1), expected)
+        status, headers, body = _call(_environ('/static/webui.js'))
+        self.assertEqual(headers['Cache-Control'], 'no-cache')
 
     def test_static_serves_markdown_it_and_bootstrap(self):
         status, headers, body = _call(_environ('/static/webui.js'))
         self.assertEqual(status, '200 OK')
         self.assertEqual(headers['Content-Type'], 'text/javascript; charset=utf-8')
         self.assertIn('Cache-Control', headers)
+        # Unversioned first-party bootstrap must revalidate, or an edit
+        # serves stale JS for an hour (blank sort cells, no handlers).
+        self.assertEqual(headers['Cache-Control'], 'no-cache')
         self.assertIn('markdown-it', body.decode('utf-8'))
         status, headers, body = _call(
             _environ('/static/markdown-it-14.1.0.min.js'))

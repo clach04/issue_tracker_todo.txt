@@ -165,10 +165,166 @@
     }
   }
 
+  /* ADR-0020: client-side list sorting. The server emits empty Priority
+   * and Date cells; this script parses each row's todo.txt text (naive
+   * first-token scan, including the archived x <date> prefix), fills the
+   * cells, and reorders rows in place. No HTTP after load; the Index
+   * file is never touched. Keys match the CLI (ADR-0004): missing-key
+   * rows stay last even when reversed, ties keep Index order.
+   */
+  var DATE_TOKEN_RE = /^\d{4}-\d{2}-\d{2}$/;
+  var PRIO_TOKEN_RE = /^\([A-Z]\)$/;
+
+  function rowTokens(row) {
+    // Read the todo.txt text only: the cell also holds the copy-button
+    // glyph, which must not leak into the token scan.
+    var span = row.querySelector('span.todotxt');
+    var text = span ? span.textContent : '';
+    return text.split(/\s+/);
+  }
+
+  function firstToken(tokens, re) {
+    for (var i = 0; i < tokens.length; i++) {
+      if (re.test(tokens[i])) {
+        return tokens[i];
+      }
+    }
+    return null;
+  }
+
+  function fillSortCells(row) {
+    var tokens = rowTokens(row);
+    var prio = firstToken(tokens, PRIO_TOKEN_RE);
+    var date = firstToken(tokens, DATE_TOKEN_RE);
+    var prioCell = row.querySelector('.prio');
+    var dateCell = row.querySelector('.date');
+    if (prioCell) {
+      prioCell.textContent = prio || '';
+    }
+    if (dateCell) {
+      dateCell.textContent = date || '';
+    }
+    row._sortPrio = prio;
+    row._sortDate = date;
+  }
+
+  function clearSortHeaders(table) {
+    var ths = table.querySelectorAll('th.sortable');
+    for (var i = 0; i < ths.length; i++) {
+      ths[i].removeAttribute('aria-sort');
+      var arrow = ths[i].querySelector('.sort-arrow');
+      if (arrow) {
+        arrow.textContent = '';
+      }
+    }
+  }
+
+  function dataRows(table) {
+    // The browser inserts a <tbody> around bare <tr> rows, so scanning
+    // direct children yields the tbody, not the rows. Use table.rows and
+    // skip header rows (those containing <th>).
+    var rows = [];
+    var all = table.rows;
+    for (var i = 0; i < all.length; i++) {
+      var row = all[i];
+      if (row.querySelector('th')) {
+        continue;
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function sortTable(table, key, dir) {
+    var rows = dataRows(table);
+    var body = rows.length ? rows[0].parentNode : table;
+    if (key === 'index') {
+      rows.sort(function (a, b) {
+        return a._sortIndex - b._sortIndex;
+      });
+    } else {
+      var prop = key === 'priority' ? '_sortPrio' : '_sortDate';
+      var sortable = [];
+      var bucket = [];
+      for (var j = 0; j < rows.length; j++) {
+        var row = rows[j];
+        if (row[prop] === null || row[prop] === undefined) {
+          bucket.push(row);
+        } else {
+          sortable.push(row);
+        }
+      }
+      sortable.sort(function (a, b) {
+        var av = a[prop];
+        var bv = b[prop];
+        if (av < bv) {
+          return dir === 'descending' ? 1 : -1;
+        }
+        if (av > bv) {
+          return dir === 'descending' ? -1 : 1;
+        }
+        return a._sortIndex - b._sortIndex;
+      });
+      rows = sortable.concat(bucket);
+    }
+    for (var k = 0; k < rows.length; k++) {
+      body.appendChild(rows[k]);
+    }
+    clearSortHeaders(table);
+    if (key !== 'index') {
+      var ths = table.querySelectorAll('th.sortable');
+      for (var m = 0; m < ths.length; m++) {
+        if (ths[m].getAttribute('data-sort') === key) {
+          ths[m].setAttribute('aria-sort', dir);
+          var arrow = ths[m].querySelector('.sort-arrow');
+          if (arrow) {
+            arrow.textContent = dir === 'ascending' ? ' ^' : ' v';
+          }
+        }
+      }
+    }
+  }
+
+  function initSortTable(table) {
+    var rows = dataRows(table);
+    for (var j = 0; j < rows.length; j++) {
+      rows[j]._sortIndex = j;
+      fillSortCells(rows[j]);
+    }
+    var ths = table.querySelectorAll('th.sortable');
+    for (var k = 0; k < ths.length; k++) {
+      (function (th) {
+        th.addEventListener('click', function () {
+          var key = th.getAttribute('data-sort');
+          if (key === 'index') {
+            sortTable(table, 'index', null);
+            return;
+          }
+          var current = th.getAttribute('aria-sort');
+          if (!current) {
+            sortTable(table, key, 'ascending');
+          } else if (current === 'ascending') {
+            sortTable(table, key, 'descending');
+          } else {
+            sortTable(table, 'index', null);
+          }
+        });
+      }(ths[k]));
+    }
+  }
+
+  function initSorting() {
+    var tables = document.querySelectorAll('table.issues');
+    for (var i = 0; i < tables.length; i++) {
+      initSortTable(tables[i]);
+    }
+  }
+
   function renderAll() {
     renderTodotxt();
     renderMarkdown();
     addCopyButtons();
+    initSorting();
   }
 
   if (document.readyState === 'loading') {

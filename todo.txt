@@ -23,9 +23,9 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 2026-11-08 todo.py comment stdin: consider text-mode (rather than binary) stdin handling hash:cbe3727f +trackertool @techdebt
 2026-11-10 web UI: option to load a user CSS file to override built-in colors hash:919d1a63 +trackertool @feature
 2026-11-10 web UI: expand priority token range with distinct colors hash:01ba52a8 +trackertool @feature
-2026-11-10 web UI: copy-to-clipboard on mobile/touch devices hash:0649b64e +trackertool @feature
 2026-11-11 todo.py: --dir/--file accepted before the subcommand too (global options position) hash:40423e61 +trackertool @feature
 2026-11-11 todo.py comment: consider joining multiple shell word-split arguments into one comment text hash:6e4084b4 +trackertool @feature
 2026-11-11 md2todo: diagnostic note - grep is the wrong diagnostic for import counts hash:63f1914a
 2026-11-11 md2todo: extra test ideas for fence handling (deferred) hash:bcdb0f31
 2026-11-13 consider color output, if only for number and hash in `list` hash:f7f5472f
+(C) 2026-12-16 web UI: show Priority column as bare letter, not raw '(A)' token hash:3f7ccf71 +trackertool @feature

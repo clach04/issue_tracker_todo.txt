@@ -1,6 +1,8 @@
 # ADR 0011: Web UI copy-to-clipboard for todo.txt rows and show view
 
-Status: accepted
+Status: accepted (amended 2026-12-17 by ADR-0020: hover-reveal replaced
+by always-visible copy buttons on all devices; mobile deferral
+hash:0649b64e closed)
 
 Context: hash:70be6f02. Users want to copy a hash: token from the web UI
 to paste into shell commands (e.g. `todo.py show hash:abc12345`). The
@@ -36,3 +38,7 @@ Consequences:
 - Plain http:// LAN usage works via the execCommand fallback; last
   resort is a prompt showing the text for manual copy.
 - Mobile/touch support deferred to tracker issue hash:0649b64e.
+- Amended 2026-12-17 (ADR-0020): the `tr:hover` hover-reveal CSS is
+  removed; copy buttons are always visible on all devices. hash:0649b64e
+  closed. See ADR-0020 (client-side web UI sorting) for the companion
+  web UI change.

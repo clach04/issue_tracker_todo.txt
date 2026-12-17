@@ -18,6 +18,7 @@ from __future__ import print_function, unicode_literals
 
 import argparse
 import glob
+import hashlib
 import io
 import os
 import re
@@ -86,14 +87,16 @@ PAGE_STYLE = (
     '.hljs-todo-x { color: #6a737d; font-weight: bold; }'
     'details { margin-top: 1em; }'
     'summary { cursor: pointer; }'
-    # ADR-0011: copy button always visible by default; inside table rows
-    # it is hover-reveal (desktop only; mobile deferred to hash:0649b64e).
-    # No-JS users still see the icon (it is a plain span).
+    # ADR-0011 (amended by ADR-0020): copy button always visible on all
+    # devices, including table rows (touch has no hover). No-JS users
+    # still see the icon (it is a plain span).
     '.copy-btn { display: inline; color: #57606a; cursor: pointer; '
     'margin-left: 0.5em; font-size: 1em; }'
-    'tr .copy-btn { display: none; }'
-    'tr:hover .copy-btn { display: inline; }'
     '.copy-btn.copied { color: #1a7f37; font-weight: bold; }'
+    # ADR-0020: client-side sortable headers (Priority, Date; Line resets
+    # to Index order). The arrow span is filled by webui.js.
+    'th.sortable { cursor: pointer; user-select: none; }'
+    '.sort-arrow { font-size: 0.8em; }'
     '</style>'
 )
 
@@ -109,6 +112,21 @@ MARKDOWN_IT_FILE = 'markdown-it-{}.min.js'.format(MARKDOWN_IT_VERSION)
 HIGHLIGHT_VERSION = '11.9.0'
 HIGHLIGHT_FILE = 'highlight-{}.min.js'.format(HIGHLIGHT_VERSION)
 BOOTSTRAP_FILE = 'webui.js'
+
+
+def _bootstrap_version():
+    # Content hash of the first-party bootstrap, appended to its script
+    # URL (?v=...). Without it the browser kept a previously cached
+    # webui.js after edits (new HTML, old JS: blank sort cells, no click
+    # handlers). Computed per page render so edits need no server restart.
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        BOOTSTRAP_FILE)
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except EnvironmentError:
+        return ''
+    return hashlib.sha256(data).hexdigest()[:8]
 
 # Markdown rendering is client-side: markdown-it with html:false (all raw
 # HTML in the corpus is data placeholders, escaped), linkify:false, and
@@ -137,13 +155,14 @@ def _page(title, body, scripts=None):
     elif scripts == 'md':
         script = ('<script src="/static/markdown-it-{}.min.js"></script>'
                   '<script src="/static/highlight-{}.min.js"></script>'
-                  '<script src="/static/{}" defer></script>'.format(
+                  '<script src="/static/{}?v={}" defer></script>'.format(
                       MARKDOWN_IT_VERSION, HIGHLIGHT_VERSION,
-                      BOOTSTRAP_FILE))
+                      BOOTSTRAP_FILE, _bootstrap_version()))
     elif scripts == 'todotxt':
         script = ('<script src="/static/highlight-{}.min.js"></script>'
-                  '<script src="/static/{}" defer></script>'.format(
-                      HIGHLIGHT_VERSION, BOOTSTRAP_FILE))
+                  '<script src="/static/{}?v={}" defer></script>'.format(
+                      HIGHLIGHT_VERSION, BOOTSTRAP_FILE,
+                      _bootstrap_version()))
     else:
         raise AssertionError('unknown script set {!r}'.format(scripts))
     return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
@@ -185,6 +204,21 @@ def _read_text_lines(path):
         return [l.rstrip('\r\n') for l in f]
 
 
+def _issue_table_head():
+    # ADR-0020: Priority and Date are clickable sort headers; Line resets
+    # to Index order; Issue is plain text. webui.js fills the Priority and
+    # Date cells and sorts the rows client-side. Explicit <thead>/<tbody>
+    # (not bare <tr>): the browser's implicit tbody fixup made table
+    # child scans find zero rows (blank cells, no click handlers).
+    return ('<thead><tr>'
+            '<th class="sortable" data-sort="index">Line</th>'
+            '<th class="sortable" data-sort="priority">Priority '
+            '<span class="sort-arrow"></span></th>'
+            '<th class="sortable" data-sort="date">Date '
+            '<span class="sort-arrow"></span></th>'
+            '<th>Issue</th></tr></thead><tbody>')
+
+
 def _index_page():
     todo_path = todo.TODO_FILE
     lines = _read_text_lines(todo_path)
@@ -201,10 +235,12 @@ def _index_page():
         else:
             # Unhashed Line: plain text, no link (read-only UI cannot mint).
             text = _todotxt_span(line)
-        rows.append('<tr><td>{}</td><td>{}</td></tr>'.format(idx, text))
+        rows.append('<tr><td>{}</td><td class="prio"></td>'
+                    '<td class="date"></td><td class="issue">{}</td></tr>'
+                    .format(idx, text))
     body = ('<h1>Open Issues</h1>'
-            '<table><tr><th>Line</th><th>Issue</th></tr>'
-            + ''.join(rows) + '</table>')
+            '<table class="issues">' + _issue_table_head()
+            + ''.join(rows) + '</tbody></table>')
     body += _done_section()
     return _respond('200 OK', _page('Open Issues', body, scripts='todotxt'))
 
@@ -229,12 +265,14 @@ def _done_section():
             # consistent with the todo.txt table).
             cell += '<span class="copy-btn" data-copy="hash:{}">&#x29C9;</span>'.format(
                 _html_escape(h))
-        rows.append('<tr><td>{}</td><td>{}</td></tr>'.format(idx, cell))
+        rows.append('<tr><td>{}</td><td class="prio"></td>'
+                    '<td class="date"></td><td class="issue">{}</td></tr>'
+                    .format(idx, cell))
     if not rows:
         return ''
     return ('<details><summary>Closed Issues ({})</summary>'.format(todo.DONE_FILE)
-            + '<table><tr><th>Line</th><th>Issue</th></tr>'
-            + ''.join(rows) + '</table></details>')
+            + '<table class="issues">' + _issue_table_head()
+            + ''.join(rows) + '</tbody></table></details>')
 
 
 def _todotxt_span(line, h=None):
@@ -341,9 +379,8 @@ def _show_by_hash(h):
                  'Index Line : {}\n</pre>'.format(
                      _html_escape(h), _html_escape(h),
                      _html_escape(index_line)))
-    # ADR-0011: copy button next to the metadata block; always visible
-    # (unlike the list rows, this is a standalone element, not a table
-    # row, so hover-reveal cannot trigger on it).
+    # ADR-0011 (amended by ADR-0020): copy button next to the metadata
+    # block; always visible on all devices, same as list rows.
     parts.append('<span class="copy-btn" data-copy="hash:{}">&#x29C9;</span>'
                  .format(_html_escape(h)))
     # ADR-0010: highlighted todo.txt line (client-side grammar); the
@@ -400,8 +437,16 @@ def _serve_static(name):
         content_type = 'text/javascript; charset=utf-8'
     else:
         content_type = 'application/octet-stream'
+    # Vendored assets carry a pinned version in the filename, so a long
+    # cache is safe. The first-party bootstrap has no version in its URL:
+    # a 1h cache served stale JS after edits (blank sort cells, no click
+    # handlers). Always revalidate it instead.
+    if name == BOOTSTRAP_FILE:
+        cache = 'no-cache'
+    else:
+        cache = 'max-age=3600'
     return _respond('200 OK', data, content_type,
-                    extra_headers=[('Cache-Control', 'max-age=3600')])
+                    extra_headers=[('Cache-Control', cache)])
 
 
 def _serve_attachment(token, name):

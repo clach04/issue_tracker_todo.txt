@@ -434,6 +434,25 @@ Routes: `/` (open issues, plus done.txt under a collapsed section),
 `/show/<hash>` (issue page, supports hash prefixes), `/show?line=<n>`,
 `/show/<hash>/attachments/<name>`, `/static/<name>`.
 
+### Sorting and copy buttons
+
+The `/` tables (open issues + the collapsed closed issues) have four
+columns: Line, Priority, Date, Issue. Priority, Date and Line headers
+are clickable (ADR-0020): click cycles ascending -> descending -> Index
+order reset; the active header shows `^` / `v` and `aria-sort`. Sorting
+is client-side JS (no HTTP after load); reload resets to Index order;
+no-JS users see Index order with empty Priority/Date cells. Rows keep
+their true Index line number (ADR-0004). Missing-key rows stay last
+even when reversed; ties keep Index order.
+
+The closed-table date key is the completion date (`x <date>` prefix
+included), so it differs from `list --closed --sort date`, which sorts
+by the issue date. Priority cells show the raw token `(A)` (a stripped
+`A` display is a filed TODO).
+
+Copy buttons are always visible on all devices, including table rows
+(ADR-0011 amended by ADR-0020; hover-reveal removed for touch).
+
 ### Syntax highlighting
 
 The web UI renders markdown client-side (vendored markdown-it, ADR-0008)

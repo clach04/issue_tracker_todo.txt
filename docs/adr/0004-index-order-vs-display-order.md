@@ -95,3 +95,8 @@ view flag overrides it:
   The invariant that survives is the append order itself: `add` never
   renumbers an existing line. For anything copied down long-term, use
   the `hash:<hex>` Identifier (ADR-0002), not the line number.
+- **Extended 2026-12-17 (ADR-0020)**: the same view-order rules apply to
+  the web UI list page via client-side JS sorting (date/priority keys,
+  bucket last, stable ties, true Index line numbers). One divergence:
+  the web UI closed-table date key is the completion date (naive token
+  scan), not the issue date as in `list --closed --sort date`.
