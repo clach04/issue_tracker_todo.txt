@@ -452,6 +452,30 @@ class TestWebUI(unittest.TestCase):
         self.assertEqual(status, '404 Not Found')
         self.assertIn('No issue found', body.decode('utf-8'))
 
+    def test_show_page_unknown_hash_404_with_populated_store(self):
+        # Regression (py2): the unknown-hash path only PRINTS once the store
+        # has an issue (title matching runs); todo.py's _print_encoded writes
+        # UTF-8 bytes on py2, which io.StringIO rejected -> 500 instead of
+        # 404. An empty store never reaches the print, which is why the test
+        # above missed it.
+        self._add('present issue', description='x')
+        status, headers, body = _call(_environ('/show/hash:11111111'))
+        self.assertEqual(status, '404 Not Found')
+        self.assertIn('No issue found', body.decode('utf-8'))
+
+    def test_show_page_ambiguous_prefix_404_with_populated_store(self):
+        # Same py2 capture bug on the ambiguity path (two printed lines).
+        h1 = self._add('alpha issue', description='x')
+        h2 = self._add('bravo issue', description='x')
+        i = 0
+        while i < min(len(h1), len(h2)) and h1[i] == h2[i]:
+            i += 1
+        if i == 0:
+            self.skipTest('hashes share no common prefix (no ambiguity possible)')
+        status, headers, body = _call(_environ('/show/' + h1[:i]))
+        self.assertEqual(status, '404 Not Found')
+        self.assertIn('Ambiguous', body.decode('utf-8'))
+
     def test_show_by_line_number(self):
         h = self._add('line issue', description='x')
         status, headers, body = _call(_environ('/show', query='line=1'))

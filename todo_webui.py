@@ -271,6 +271,38 @@ class _ResolverArgs(object):
     verbose = False
 
 
+class _Py2TextCapture(object):
+    """Text capture buffer for py2 where io.StringIO is unicode-only.
+
+    todo.py's _print_encoded writes UTF-8 BYTES on py2 (codecs.getwriter
+    around the stream), so io.StringIO raises "TypeError: unicode argument
+    expected, got 'str'" the moment a resolver error is printed - which
+    turned every unknown/ambiguous hash into a 500 on py2 (hash:272dcbb2
+    follow-up). Accept both bytes and unicode; getvalue() returns text.
+    """
+
+    def __init__(self):
+        self._buf = io.BytesIO()
+
+    def write(self, data):
+        if isinstance(data, type(u'')):
+            data = data.encode('utf-8')
+        return self._buf.write(data)
+
+    def flush(self):
+        self._buf.flush()
+
+    def getvalue(self):
+        return self._buf.getvalue().decode('utf-8')
+
+
+def _new_capture():
+    """A text capture stream valid for the current Python version."""
+    if sys.version_info[0] >= 3:
+        return io.StringIO()
+    return _Py2TextCapture()
+
+
 class _ResolutionError(Exception):
     def __init__(self, detail):
         Exception.__init__(self, detail)
@@ -474,7 +506,7 @@ class _App(object):
         # resolution notes to stdout; capture both streams and convert into
         # an HTTP 404.
         old_out, old_err = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+        sys.stdout, sys.stderr = _new_capture(), _new_capture()
         try:
             return self.todo.resolve_identifier(_ResolverArgs(), token)
         except SystemExit:
