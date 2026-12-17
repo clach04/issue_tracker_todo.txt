@@ -35,7 +35,7 @@ def _environ(path='/', method='GET', query=''):
     }
 
 
-def _call(environ):
+def _call(environ, app=None):
     """Run the WSGI app; return (status, headers, body_bytes)."""
     captured = {}
 
@@ -43,7 +43,9 @@ def _call(environ):
         captured['status'] = status
         captured['headers'] = dict(headers)
 
-    body = todo_webui.application(environ, start_response)
+    if app is None:
+        app = todo_webui.application
+    body = app(environ, start_response)
     return captured['status'], captured['headers'], b''.join(body)
 
 
@@ -321,8 +323,9 @@ class TestWebUI(unittest.TestCase):
 
     def test_webui_js_has_sorting_code(self):
         # ADR-0020: sorting lives in webui.js (client-side only).
-        js_path = os.path.join(os.path.dirname(
-            os.path.abspath(todo_webui.__file__)), 'webui.js')
+        # webui.js lives next to todo_webui.py, not in the test cwd
+        # (py2 __file__ is relative, so use the module's HERE constant).
+        js_path = os.path.join(todo_webui.HERE, 'webui.js')
         with open(js_path) as f:
             js = f.read()
         self.assertIn('initSorting', js)
@@ -405,8 +408,7 @@ class TestWebUI(unittest.TestCase):
         # -> emitted as "hljs-todo-hash"). A grammar-level "hljs-" prefix
         # produced "hljs-hljs-todo-..." and styled nothing. Regression test.
         # webui.js lives next to todo_webui.py, not the test cwd.
-        js_path = os.path.join(os.path.dirname(
-            os.path.abspath(todo_webui.__file__)), 'webui.js')
+        js_path = os.path.join(todo_webui.HERE, 'webui.js')
         with open(js_path) as f:
             js = f.read()
         self.assertNotIn("className: 'hljs-", js,
@@ -559,6 +561,237 @@ class TestWebUI(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
             t.join()
+
+
+# ----------------------------------------------------------------------
+# hash:272dcbb2: make_app() factory for embedding in another WSGI app
+# ----------------------------------------------------------------------
+
+class _RecordingLock(object):
+    # Lock-like stand-in: records acquire/release, delegates to an RLock.
+    def __init__(self):
+        self.events = []
+        self._inner = todo_webui.DEFAULT_LOCK
+
+    def acquire(self, *a, **kw):
+        self.events.append('acquire')
+        return self._inner.acquire(*a, **kw)
+
+    def release(self):
+        self.events.append('release')
+        return self._inner.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
+
+
+class TestMakeApp(unittest.TestCase):
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.old_cwd = os.getcwd()
+        os.chdir(self.test_dir)
+        self._old = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
+        self._old_env = (os.environ.get('TODO_TRACKER_DIR'),
+                         os.environ.get('TODO_FILE'))
+        os.environ.pop('TODO_TRACKER_DIR', None)
+        os.environ.pop('TODO_FILE', None)
+        self.store = os.path.join(self.test_dir, 'store')
+        os.makedirs(self.store)
+
+    def tearDown(self):
+        todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = self._old
+        for name, value in (('TODO_TRACKER_DIR', self._old_env[0]),
+                            ('TODO_FILE', self._old_env[1])):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        os.chdir(self.old_cwd)
+        shutil.rmtree(self.test_dir)
+
+    def _add_in_store(self, title):
+        # Add an issue into self.store without relying on cwd: pin the
+        # store through todo.apply_store, then restore.
+        saved = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
+        try:
+            todo.apply_store(dir_value=self.store)
+            todo.cmd_add(_ns(title=title, description='body text',
+                             priority=None, project=None, context=None))
+            with open(todo.TODO_FILE, 'r') as f:
+                lines = [l.strip() for l in f if l.strip()]
+            return todo._hash_of_line(lines[-1])
+        finally:
+            todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR = saved
+
+    def _environ_with_prefix(self, prefix, path='/', method='GET', query=''):
+        env = _environ(path, method=method, query=query)
+        env['SCRIPT_NAME'] = prefix
+        return env
+
+    def test_store_pinned_per_request_and_restored(self):
+        # The factory pins its own store; cwd (and the todo globals) must
+        # not decide which store is read.
+        h = self._add_in_store('pinned store issue')
+        before = (todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR)
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(_environ('/'), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertIn('pinned store issue', body.decode('utf-8'))
+        status, headers, body = _call(_environ('/show/' + h), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertIn('body text', body.decode('utf-8'))
+        # Globals restored after each request (shared todo module).
+        self.assertEqual((todo.TODO_FILE, todo.DONE_FILE, todo.ISSUES_DIR),
+                         before)
+
+    def test_store_dict_form(self):
+        # store={'dir': ..., 'file': ...} maps to apply_store kwargs.
+        self._add_in_store('dict store issue')
+        app = todo_webui.make_app(
+            store={'dir': self.store, 'file': 'todo.txt'})
+        status, headers, body = _call(_environ('/'), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertIn('dict store issue', body.decode('utf-8'))
+
+    def test_links_prefixed_from_script_name(self):
+        # Mounted at /tracker/: every generated link and asset URL carries
+        # the prefix, so the browser stays inside the mount point.
+        h = self._add_in_store('prefixed issue')
+        att_dir = os.path.join(self.store, '.issues', h, 'attachments')
+        os.makedirs(att_dir)
+        with open(os.path.join(att_dir, 'log.txt'), 'wb') as f:
+            f.write(b'x')
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker', '/'), app=app)
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('href="/tracker/show/{}"'.format(h), text)
+        self.assertNotIn('href="/show/', text)
+        self.assertIn('src="/tracker/static/webui.js?v=', text)
+        self.assertIn('src="/tracker/static/highlight-', text)
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker', '/show/' + h), app=app)
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('href="/tracker/show/{}/attachments/log.txt"'.format(h),
+                      text)
+        self.assertIn('href="/tracker/"', text)
+        self.assertIn('src="/tracker/static/markdown-it-', text)
+        self.assertNotIn('href="/"', text)
+        self.assertNotIn('href="/show/', text)
+
+    def test_path_info_with_mount_point_stripped(self):
+        # A mount that leaves SCRIPT_NAME in PATH_INFO still routes.
+        self._add_in_store('full path issue')
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker', '/tracker/'), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertIn('full path issue', body.decode('utf-8'))
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker',
+                                      '/tracker/static/webui.js'), app=app)
+        self.assertEqual(status, '200 OK')
+
+    def test_script_name_trailing_slash_tolerated(self):
+        self._add_in_store('trailing slash issue')
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker/', '/'), app=app)
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('href="/tracker/show/', text)
+        self.assertNotIn('href="/tracker//show/', text)
+
+    def test_requests_serialized_through_caller_lock(self):
+        self._add_in_store('locked issue')
+        lock = _RecordingLock()
+        app = todo_webui.make_app(store=self.store, lock=lock)
+        status, headers, body = _call(_environ('/'), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertEqual(lock.events, ['acquire', 'release'])
+        # The lock is released even when dispatch raises.
+        def boom(*a):
+            raise RuntimeError('boom')
+        app_bad = todo_webui.make_app(store=self.store, lock=lock,
+                                      todo_module=todo)
+        app_bad.todo = boom
+        status, headers, body = _call(_environ('/'), app=app_bad)
+        self.assertEqual(status, '500 Internal Server Error')
+        self.assertEqual(lock.events, ['acquire', 'release',
+                                       'acquire', 'release'])
+
+    def test_assets_bootstrap_only_script_set(self):
+        # assets='bootstrap': webui.js alone on every page; no markdown-it
+        # or highlight.js script tags (the host does not serve them).
+        h = self._add_in_store('bootstrap issue')
+        app = todo_webui.make_app(store=self.store,
+                                  assets=todo_webui.ASSETS_BOOTSTRAP)
+        for path in ('/', '/show/' + h):
+            status, headers, body = _call(_environ(path), app=app)
+            self.assertEqual(status, '200 OK', path)
+            text = body.decode('utf-8')
+            self.assertIn('src="/static/webui.js?v=', text)
+            self.assertNotIn('markdown-it', text)
+            self.assertNotIn('highlight-', text)
+            self.assertEqual(text.count('<script'), 1,
+                             'bootstrap set must emit one script on ' + path)
+        # Error pages stay script-free.
+        status, headers, body = _call(_environ('/nope'), app=app)
+        self.assertNotIn('<script', body.decode('utf-8'))
+
+    def test_assets_full_is_standalone_default(self):
+        h = self._add_in_store('full asset issue')
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(_environ('/show/' + h), app=app)
+        text = body.decode('utf-8')
+        self.assertIn('src="/static/markdown-it-14.1.0.min.js"', text)
+        self.assertIn('src="/static/highlight-11.9.0.min.js"', text)
+        self.assertIn('src="/static/webui.js?v=', text)
+        # Module-level application keeps the standalone behavior.
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+
+    def test_todo_module_argument_used(self):
+        # The factory reads through the supplied module object.
+        self._add_in_store('module issue')
+        calls = []
+
+        class _Proxy(object):
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(todo, name)
+
+        app = todo_webui.make_app(store=self.store, todo_module=_Proxy())
+        status, headers, body = _call(_environ('/'), app=app)
+        self.assertEqual(status, '200 OK')
+        self.assertIn('module issue', body.decode('utf-8'))
+        self.assertIn('apply_store', calls)
+        self.assertIn('TODO_FILE', calls)
+
+    def test_bad_arguments_fail_fast(self):
+        with self.assertRaises(AssertionError):
+            todo_webui.make_app(todo_module=object())
+        with self.assertRaises(AssertionError):
+            todo_webui.make_app(lock=object())
+        with self.assertRaises(AssertionError):
+            todo_webui.make_app(assets='nope')
+        with self.assertRaises(AssertionError):
+            todo_webui.make_app(store={'dir': '.', 'bogus': 1})
+
+    def test_unknown_path_prefixed_404(self):
+        app = todo_webui.make_app(store=self.store)
+        status, headers, body = _call(
+            self._environ_with_prefix('/tracker', '/nope'), app=app)
+        self.assertEqual(status, '404 Not Found')
+        self.assertIn('Unknown path', body.decode('utf-8'))
 
 
 # ----------------------------------------------------------------------

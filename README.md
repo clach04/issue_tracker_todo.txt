@@ -434,6 +434,28 @@ Routes: `/` (open issues, plus done.txt under a collapsed section),
 `/show/<hash>` (issue page, supports hash prefixes), `/show?line=<n>`,
 `/show/<hash>/attachments/<name>`, `/static/<name>`.
 
+### Embedding in another WSGI app
+
+`todo_webui.make_app(store=..., todo_module=..., lock=..., assets=...)`
+returns a WSGI callable to mount inside a host server:
+
+- `store`: `None` (use the todo module globals as-is), a directory path,
+  or `{'dir': ..., 'file': ...}`. Pinned per request via
+  `todo.apply_store()` and restored afterwards.
+- `todo_module`: the `todo` module object to read through (default: the
+  imported module); a host sharing one module with its own tools passes
+  the same object.
+- `lock`: lock-like object serializing requests against the host's own
+  uses of that module (todo.py store paths are module globals). Defaults
+  to a module-level `RLock`.
+- `assets`: `'full'` (default: markdown-it + highlight.js + `webui.js`)
+  or `'bootstrap'` (`webui.js` only, for hosts that do not serve the
+  vendored libraries; sorting/copy still work, markdown/highlight no-op).
+
+Page links and asset URLs are built from `SCRIPT_NAME`, so mounting at a
+prefix (e.g. `/tracker/`) works. The module-level `application` and
+`main()` keep the standalone behavior (links at `/`, full asset set).
+
 ### Sorting and copy buttons
 
 The `/` tables (open issues + the collapsed closed issues) have four
