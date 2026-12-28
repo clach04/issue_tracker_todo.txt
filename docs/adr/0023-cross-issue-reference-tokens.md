@@ -46,12 +46,14 @@ comments - comments are byte-faithful raw bytes):
 
 Considered options:
 
-- `dupe:hash:<hex>` (value as the Explicit Hash Form): rejected. Verified
-  broken today: the line's own hash is read by the first `hash:` match
-  (`_hash_of_line`), so a `hash:` literal in a token hijacks it - `show`
-  of the real issue fails and `close <other>` deleted both lines in a
-  temp-store repro. The bare-hex value sidesteps that bug; the bug is
-  filed separately.
+- `dupe:hash:<hex>` (value as the Explicit Hash Form): rejected. At
+  design time the line's own hash was read by the first `hash:` match
+  (`_hash_of_line`), so a `hash:` literal in a token hijacked it - `show`
+  of the real issue failed and `close <other>` deleted both lines in a
+  temp-store repro (filed as hash:329864d6, since fixed: own hash is the
+  last standalone `hash:<hex>`, ADR-0002 amendment). The bare-hex value
+  remains the convention: it is shorter, greppable, and does not depend
+  on the own-hash rule.
 - Line-number values: rejected; `close` shifts line numbers (ADR-0004).
 - One key (`related:` only): rejected; a tool cannot tell a duplicate
   from a mere link.

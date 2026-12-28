@@ -168,9 +168,11 @@ Three relationship keys let issues name each other:
   - Ambiguous prefix (matches several issues): loud error, exit 1,
     nothing archived.
   - Self-reference ignored; duplicate tokens write once.
-- Do NOT write `hash:<hex>` inside a relationship value (e.g.
-  `dupe:hash:aaaa1111`): the first `hash:` match on the line is read as
-  the line's own hash. Use the bare hex form.
+- Write the bare hex form in a relationship value (e.g.
+  `dupe:aaaa1111`), not `dupe:hash:aaaa1111`. The embedded `hash:` form
+  is no longer hijacked (own hash = last standalone `hash:<hex>`,
+  ADR-0002 amendment) but the bare value is the convention and the web
+  UI highlight is the same.
 
 ## How the hash is created
 
@@ -202,6 +204,12 @@ Consequences:
     close-time mint) retries against the hashes already present in
     `todo.txt` and `done.txt`, and fails loudly after 10 tries, so a
     duplicate token can never enter the Index.
+  * A line's **own hash** is the last standalone `hash:<hex>` word on
+    the line (ADR-0002 amendment, hash:329864d6). A `hash:` literal in
+    title prose (e.g. `` `hash:XYZ` ``) or embedded in another token
+    (`dupe:hash:<hex>`) is not the own hash: `show`, `close` and the
+    web UI compare the extracted own hash, never a substring. `close`
+    archives only the line whose own hash matches.
   * Hashes are not reproducible (local clock, microsecond resolution)
     and nothing re-derives them: the `hash:` token in the Index, or in
     `done.txt` after closing, is the only record.

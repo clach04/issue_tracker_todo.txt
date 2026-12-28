@@ -491,6 +491,98 @@ class TestLocalIssueTracker(StoreTestCase):
         out = assert_todo_error(self, lambda: todo.cmd_show(show_args, self.store))
         self.assertIn("No issue found", out)
 
+    # own-hash collision (hash:329864d6): a hash: literal in a title or
+    # an embedded dupe:hash:<hex> token must not hijack the line's own
+    # hash; the own hash is the LAST standalone hash:<hex> word.
+    # ------------------------------------------------------------------
+
+    def _write_pair_quoting_hash(self):
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
+                        "(A) 2026-11-11 Canonical issue hash:aaaa1111 +trackertool\n"
+                        "(B) 2026-11-11 Duplicate issue dupe:hash:aaaa1111 hash:bbbb2222 +trackertool\n")
+
+    def test_own_hash_is_last_hash_word_not_embedded_one(self):
+        self._write_pair_quoting_hash()
+        lines = self._read_raw(self.store.todo_path).splitlines()
+        self.assertEqual(todo._hash_of_line(lines[0]), "aaaa1111")
+        self.assertEqual(todo._hash_of_line(lines[1]), "bbbb2222",
+                         "embedded dupe:hash:aaaa1111 must not hijack the own hash")
+
+    def test_title_from_line_ignores_hash_literals_in_prose(self):
+        # A title word that starts with hash: is prose, not the own hash.
+        self.assertEqual(
+            todo._title_from_line(
+                "2026-11-10 make hash:<hex> the primary id hash:7e8a04ce +trackertool"),
+            "make hash:<hex> the primary id")
+        self.assertEqual(
+            todo._title_from_line(
+                "2026-12-26 hash: token collision hash:<other> junk hash:329864d6 +trackertool"),
+            "hash: token collision hash:<other> junk")
+
+    def test_show_quoted_hash_line_resolves_by_own_hash(self):
+        self._write_pair_quoting_hash()
+        out = self._show("hash:bbbb2222")
+        self.assertIn("Issue Hash : bbbb2222", out)
+        self.assertIn("Index Line : (B) 2026-11-11 Duplicate issue dupe:hash:aaaa1111 hash:bbbb2222 +trackertool", out)
+        # Quoted hash is still reachable (the canonical line owns it).
+        out = self._show("hash:aaaa1111")
+        self.assertIn("Issue Hash : aaaa1111", out)
+        self.assertIn("Canonical issue", out)
+
+    def test_show_title_prose_hash_word_still_resolves_by_title(self):
+        # Regression for the live repo case: a title containing the word
+        # 'hash:<hex>' or 'hash:' must still be reachable by title text.
+        self._write_pair_quoting_hash()
+        self._write_raw(self.store.todo_path,
+                        self._read_raw(self.store.todo_path) +
+                        "2026-11-10 make hash:<hex> the primary id hash:7e8a04ce +trackertool\n")
+        out = self._show("primary id")
+        self.assertIn("Issue Hash : 7e8a04ce", out)
+
+    def test_close_quoting_line_archives_only_the_own_hash_line(self):
+        self._write_pair_quoting_hash()
+        todo.cmd_close(_ns(identifier="hash:aaaa1111"), self.store)
+        todo_lines = self._read_raw(self.store.todo_path).splitlines()
+        done_lines = self._read_raw(self.store.done_path).splitlines()
+        self.assertEqual(len(todo_lines), 1, "the dupe line must stay open")
+        self.assertIn("hash:bbbb2222", todo_lines[0])
+        self.assertNotIn("Canonical issue", todo_lines[0])
+        self.assertEqual(len(done_lines), 1, "exactly one line archived")
+        self.assertIn("Canonical issue", done_lines[0])
+        self.assertIn("hash:aaaa1111", done_lines[0])
+        self.assertNotIn("bbbb2222", done_lines[0])
+
+    def test_close_quoted_hash_does_not_match_the_quoting_line(self):
+        # Close by the own hash of the quoting line archives that line
+        # only; the canonical line stays open.
+        self._write_pair_quoting_hash()
+        todo.cmd_close(_ns(identifier="hash:bbbb2222"), self.store)
+        todo_lines = self._read_raw(self.store.todo_path).splitlines()
+        done_lines = self._read_raw(self.store.done_path).splitlines()
+        self.assertEqual(len(todo_lines), 1)
+        self.assertIn("Canonical issue", todo_lines[0])
+        self.assertEqual(len(done_lines), 1)
+        self.assertIn("Duplicate issue", done_lines[0])
+
+    def test_find_line_by_hash_matches_own_hash_only(self):
+        self._write_pair_quoting_hash()
+        line = todo.find_line_by_hash(self.store.todo_path, "aaaa1111")
+        self.assertIn("Canonical issue", line)
+        line = todo.find_line_by_hash(self.store.todo_path, "bbbb2222")
+        self.assertIn("Duplicate issue", line)
+        # A hash only quoted inside another line's title is not that line.
+        self._write_raw(self.store.todo_path,
+                        "2026-11-11 quotes hash:cccccccc in prose hash:dddddddd\n")
+        self.assertIsNone(todo.find_line_by_hash(self.store.todo_path, "cccccccc"))
+
+    def test_show_repo_like_title_with_hash_word(self):
+        # Mirrors todo.txt line 5 in this repo: 'hash:<hex>' inside prose.
+        self._write_raw(self.store.todo_path,
+                        "2026-11-10 make hash:<hex> the visually primary identifier in add/list output hash:7e8a04ce +trackertool @feature\n")
+        out = self._show("visually primary")
+        self.assertIn("Issue Hash : 7e8a04ce", out)
+
     # show: explicit hash token for copy/paste
     # ------------------------------------------------------------------
 

@@ -80,3 +80,23 @@ in `done.txt`. The minted hash is then addressable in the Archive via
 `hash:<hex>`. Rationale: the user's surprise was that a manual line
 could never be closed; the Archive is the natural place for a line to
 acquire its hash. `show`/`comment`/`edit` keep the loud error.
+
+## Own-hash rule (amendment, 2026-12-26, hash:329864d6)
+
+A line's **own hash** is the **last standalone `hash:<hex>` word** on
+the line. Two consequences:
+
+- A `hash:` literal embedded in another token (`dupe:hash:<hex>`) or
+  in title prose (`hash:<hex>`, `hash:XYZ`) is **not** the own hash.
+- `find_line_by_hash` and `cmd_close` compare the line's extracted own
+  hash, never a `"hash:<hex>" in line` substring test.
+
+Rationale: the old first-match regex plus substring lookup let a quoted
+`hash:` literal hijack the line's own hash - `show` of the real issue
+failed and `close <quoted>` removed both lines and archived the wrong
+one (repro in hash:329864d6). Last-wins matches the append convention
+(ADR-0003: `hash` mint and `format_index_line` append the own hash at
+the end of the line).
+
+`_title_from_line` cuts at that same own hash word, so a title word
+like `hash:<hex>` stays part of the title.

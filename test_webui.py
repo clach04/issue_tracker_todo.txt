@@ -436,6 +436,34 @@ class TestWebUI(StoreTestCase):
         self.assertEqual(status, '200 OK')
         self.assertIn('prefix issue', body.decode('utf-8'))
 
+    def _write_quoting_pair(self):
+        with open(self.store.todo_path, 'w') as f:
+            f.write('(A) 2026-11-11 Canonical issue hash:aaaa1111 +trackertool\n'
+                    '(B) 2026-11-11 Duplicate issue dupe:hash:aaaa1111 hash:bbbb2222 +trackertool\n')
+
+    def test_list_page_links_quoting_line_to_own_hash(self):
+        # hash:329864d6: a quoted hash: literal in the title must not
+        # become the list row link.
+        self._write_quoting_pair()
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('href="/show/aaaa1111"', text)
+        self.assertIn('href="/show/bbbb2222"', text)
+        self.assertNotIn('href="/show/hash:', text)
+
+    def test_show_page_quoting_line_resolves_by_own_hash(self):
+        self._write_quoting_pair()
+        status, headers, body = _call(_environ('/show/bbbb2222'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        self.assertIn('Duplicate issue', text)
+        self.assertIn('Issue Hash : bbbb2222', text)
+        # The canonical page shows the canonical line, not the dupe.
+        status, headers, body = _call(_environ('/show/aaaa1111'))
+        self.assertEqual(status, '200 OK')
+        self.assertIn('Canonical issue', body.decode('utf-8'))
+
     def _ambiguous_prefix(self, h1, h2):
         # Shared prefix of two hashes, or skip when none is ambiguous.
         i = 0

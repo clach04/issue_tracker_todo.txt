@@ -455,6 +455,11 @@ def _utcnow():
     return datetime.datetime.utcnow()
 DIGITS_RE = re.compile(r'^[0-9]+$')
 HASH_IN_LINE_RE = re.compile(r'hash:([0-9a-fA-F]+)')
+# Own-hash rule (hash:329864d6, ADR-0002 amendment): a line's own hash
+# is the LAST standalone `hash:<hex>` word. A `hash:` literal embedded
+# in another token (dupe:hash:<hex>) or in a title word (hash:<hex>,
+# hash:XYZ) is not the line's own hash.
+HASH_TOKEN_WORD_RE = re.compile(r'^hash:([0-9a-fA-F]+)$')
 PRIORITY_RE = re.compile(r'^\([A-Z]\)$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
@@ -609,9 +614,11 @@ def _title_from_line(line):
     parts = line.split()
     cut = None
     for i, part in enumerate(parts):
-        if part.startswith('hash:'):
+        # Cut at the line's OWN hash word (the last standalone
+        # hash:<hex>), never at a hash: literal in the title prose
+        # (hash:329864d6).
+        if HASH_TOKEN_WORD_RE.match(part):
             cut = i
-            break
     if cut is not None:
         parts = parts[:cut]
     while parts and (PRIORITY_RE.match(parts[0]) or DATE_RE.match(parts[0])):
@@ -631,10 +638,17 @@ def _title_matches(token, store):
     return matches
 
 def _hash_of_line(line):
-    m = HASH_IN_LINE_RE.search(line)
-    if not m:
-        return None
-    return m.group(1)
+    # Own hash = the LAST standalone hash:<hex> word (hash:329864d6).
+    # First-match (old) let a quoted hash: in a title or an embedded
+    # dupe:hash:<hex> token hijack the line's own hash; close then
+    # deleted the wrong line. Mint and add append the own hash, so
+    # last-wins is the append convention (ADR-0003).
+    found = None
+    for part in line.split():
+        m = HASH_TOKEN_WORD_RE.match(part)
+        if m:
+            found = m.group(1)
+    return found
 
 def _fail_ambiguous(token, hash_matches, title_matches):
     lines = ["Error: Ambiguous identifier '{}' matches multiple issues:".format(token)]
@@ -982,10 +996,14 @@ def cmd_list(args, store=None, out=None, err=None):
     _print_encoded("", stream=out)
 
 def find_line_by_hash(filepath, target_hash):
+    # Compare the line's OWN hash, never a substring: a line quoting
+    # hash:<target> in its title must not match (hash:329864d6).
     if not os.path.exists(filepath):
         return None
+    target = target_hash.lower()
     for line in _read_text_lines(filepath):
-        if "hash:{}".format(target_hash) in line:
+        own = _hash_of_line(line.strip())
+        if own and own.lower() == target:
             return line.strip()
     return None
 
@@ -1145,7 +1163,8 @@ def cmd_close(args, store=None, out=None, err=None):
     today = datetime.date.today().isoformat()
 
     for line_no, line in enumerate(lines, 1):
-        if "hash:{}".format(full_hash) in line:
+        own = _hash_of_line(line.strip())
+        if own and own.lower() == full_hash.lower():
             # Format closed line: x YYYY-MM-DD <original_line>
             matched_line = format_archive_line(line.strip(), today) + "\n"
             matched_line_no = line_no
