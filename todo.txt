@@ -1,3 +1,6 @@
+(A) 2026-12-27 Add read-only `check` (or `hash --check`) subcommand: report
+every hash ref per line, multi-candidate lines, old-vs-new diffs, duplicate
+tokens related:329864d6 related:57b9272a hash:cc877501 +trackertool @feature
 (A) 2026-11-11 Cross-issue references: explore LINK:/DUPE: along with PARENT/CHILD key-value convention for todo.txt, issue.md, comments hash:470dc24a +trackertool @feature
 (A) 2026-11-13 define more example Context Tags, e.g. `@testing-needed`, `@user-input-needed` hash:4cac455d
 (A) 2026-11-11 todo.py list should support hash and line number (maybe even text fragment search) hash:fa7cc0c2
