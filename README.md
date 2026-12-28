@@ -137,6 +137,41 @@ Here is a breakdown of the key-value pairs and metadata tags utilized by the loc
   * **Context Tags (`@<context>`)** (Standard `todo.txt` Metadata)
     Used to categorize issues by category, environment, or task type (e.g., `@bug`, `@enhancement`, `@cli`).
 
+## Cross-issue references (ADR-0023)
+
+Three relationship keys let issues name each other:
+
+| Key | Written on | Means |
+| --- | --- | --- |
+| `related:<hex>` | either issue | generic link |
+| `dupe:<hex>` | the duplicate | this issue duplicates `<hex>` |
+| `duplicated-by:<hex>` | the canonical | this issue is duplicated by `<hex>` |
+
+```text
+(A) 2026-11-11 Canonical issue hash:aaaa1111 +trackertool
+(B) 2026-11-11 Dupe of it dupe:aaaa1111 hash:bbbb2222 +trackertool
+```
+
+- Value = 4-8 hex chars, standalone word. Always write 8 lowercase hex;
+  a shorter prefix or uppercase hex is accepted on read. A non-hex or
+  too-short value is ordinary prose, never an error.
+- Recognized anywhere in an Index line, `issue.md` or a comment. Tokens
+  are informational only: `show`/`list` never traverse them, and a
+  dangling hash is tolerated.
+- Both sides are expected. `close` maintains the other side for tokens
+  on the closing issue's **Index line** (never `issue.md`/comments):
+  `dupe:` <-> `duplicated-by:`, `related:` <-> `related:`.
+  - Target open: the counterpart token is appended at the end of the
+    target's Index line, unless the same key already names that hash
+    there (case-insensitive). Close prints a Note.
+  - Target absent or archived: skipped, with a Note.
+  - Ambiguous prefix (matches several issues): loud error, exit 1,
+    nothing archived.
+  - Self-reference ignored; duplicate tokens write once.
+- Do NOT write `hash:<hex>` inside a relationship value (e.g.
+  `dupe:hash:aaaa1111`): the first `hash:` match on the line is read as
+  the line's own hash. Use the bare hex form.
+
 ## How the hash is created
 
 `add` and the close-time mint for hand-written lines share one function

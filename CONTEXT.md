@@ -59,3 +59,19 @@ _Avoid_: Disabled editing, read-only issue, no-op edit, silent skip
 **Dash Marker**:
 The text argument `-` on `comment`: the comment body is read from Standard Input instead of the command line. A literal `-` body is not expressible; the conflict case (text arg plus piped input) is a loud error.
 _Avoid_: Stdin flag, pipe mode, dash option
+
+**Relationship Token**:
+A standalone `key:<hex>` word naming another Issue: `related:`, `dupe:` or `duplicated-by:`. Informational text, never resolved by show or list.
+_Avoid_: Link tag, reference flag, relation key
+
+**Canonical**:
+The original Issue that one or more Dupes point at via `dupe:`.
+_Avoid_: Parent, master, original ticket
+
+**Dupe**:
+An Issue that duplicates another, carrying `dupe:<canonical>` on its Index line.
+_Avoid_: Duplicate ticket, copy, child
+
+**Back-reference**:
+The counterpart Relationship Token `close` adds to the other Issue's Index line (`dupe:` <-> `duplicated-by:`, `related:` <-> `related:`).
+_Avoid_: Reverse link, auto-link
