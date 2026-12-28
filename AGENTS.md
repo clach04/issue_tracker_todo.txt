@@ -14,6 +14,16 @@ Be ultra-concise and precise across all outputs. Prefer brevity over grammar.
 
 If anything is unclear, ask a question before implementing.
 
+BEHAVIOR-CHANGE SIGN-OFF (HARD RULE):
+Any change to observable behavior - parsing rules, identifier
+resolution, output format, exit codes, file layout - is a behavior
+change. Before implementing one, state the old rule, the new rule, and
+who breaks (scan the repo's own data for affected lines), then get
+explicit user approval. A filed "fix direction" note is a proposal, not
+approval. After approval, run an old-vs-new scan over every existing
+line and report the diff. Never ship a rule change on the strength of a
+green test suite alone.
+
 Prefer assertions with descriptive messages over try/catch.
 Use explicit type checks with no silent fallbacks; log actual vs expected types.
 Add TODO comments only for unresolved assumptions that affect correctness.

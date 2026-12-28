@@ -51,7 +51,7 @@ Considered options:
   (`_hash_of_line`), so a `hash:` literal in a token hijacked it - `show`
   of the real issue failed and `close <other>` deleted both lines in a
   temp-store repro (filed as hash:329864d6, since fixed: own hash is the
-  last standalone `hash:<hex>`, ADR-0002 amendment). The bare-hex value
+  last candidate token, ADR-0002 amendment). The bare-hex value
   remains the convention: it is shorter, greppable, and does not depend
   on the own-hash rule.
 - Line-number values: rejected; `close` shifts line numbers (ADR-0004).

@@ -455,11 +455,14 @@ def _utcnow():
     return datetime.datetime.utcnow()
 DIGITS_RE = re.compile(r'^[0-9]+$')
 HASH_IN_LINE_RE = re.compile(r'hash:([0-9a-fA-F]+)')
-# Own-hash rule (hash:329864d6, ADR-0002 amendment): a line's own hash
-# is the LAST standalone `hash:<hex>` word. A `hash:` literal embedded
-# in another token (dupe:hash:<hex>) or in a title word (hash:<hex>,
-# hash:XYZ) is not the line's own hash.
-HASH_TOKEN_WORD_RE = re.compile(r'^hash:([0-9a-fA-F]+)$')
+# Own-hash rule (hash:329864d6, ADR-0002 amendment; hash:0909170c,
+# hash:57b9272a): a line's own hash is the LAST candidate token, where
+# a candidate is a `hash:<hex>` word optionally wrapped in punctuation
+# (`(hash:...)`, `hash:...,` etc.). A `hash:` literal embedded in
+# another token (dupe:hash:<hex>) or non-hex prose (hash:<hex>,
+# hash:XYZ) is not a candidate.
+HASH_TOKEN_WORD_RE = re.compile(
+    r'''^[(\[{"'`]*hash:([0-9a-fA-F]+)[,.;:!?)\]}'"`]*$''')
 PRIORITY_RE = re.compile(r'^\([A-Z]\)$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
@@ -614,9 +617,8 @@ def _title_from_line(line):
     parts = line.split()
     cut = None
     for i, part in enumerate(parts):
-        # Cut at the line's OWN hash word (the last standalone
-        # hash:<hex>), never at a hash: literal in the title prose
-        # (hash:329864d6).
+        # Cut at the line's OWN hash token (the last candidate word,
+        # hash:329864d6), never at a hash: literal in the title prose.
         if HASH_TOKEN_WORD_RE.match(part):
             cut = i
     if cut is not None:
@@ -638,11 +640,13 @@ def _title_matches(token, store):
     return matches
 
 def _hash_of_line(line):
-    # Own hash = the LAST standalone hash:<hex> word (hash:329864d6).
+    # Own hash = the LAST candidate token (hash:329864d6, hash:57b9272a).
     # First-match (old) let a quoted hash: in a title or an embedded
     # dupe:hash:<hex> token hijack the line's own hash; close then
     # deleted the wrong line. Mint and add append the own hash, so
-    # last-wins is the append convention (ADR-0003).
+    # last-wins is the append convention (ADR-0003). Candidate tokens
+    # tolerate wrapping punctuation (hash:0909170c) so hand-written
+    # `hash:deadbeef,` / `(hash:deadbeef)` lines stay hashed.
     found = None
     for part in line.split():
         m = HASH_TOKEN_WORD_RE.match(part)

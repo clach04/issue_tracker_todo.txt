@@ -37,3 +37,5 @@ x 2026-12-17 (B) 2026-12-17 De-globalize todo.py store paths: todo.Store + resol
 x 2026-12-17 (B) 2026-12-17 test_webui.py test_show_page_ambiguous_prefix_404 flakes when the shared hash prefix is a digit line number hash:0f8509d8 +trackertool @bug
 x 2026-12-17 (C) 2026-12-17 todo.py cmd_* still swap sys.stdout/stderr/stdin and sys.exit(1): un-reentrant for in-process callers hash:1721ad20 +trackertool @api
 x 2026-12-27 (A) 2026-12-26 hash: token substring collision: a title or token containing hash:<other> hijacks the line's own hash; close can delete the wrong line hash:329864d6 +trackertool @bug
+x 2026-12-27 (A) 2026-12-27 Own-hash rule ambiguity: two standalone hash:<hex> words on one line flip the issue identity (first vs last) hash:57b9272a +trackertool @bug
+x 2026-12-27 (A) 2026-12-27 Own-hash rule regression: trailing punctuation (hash:deadbeef, / ) / .) no longer recognized as a hash token hash:0909170c +trackertool @bug

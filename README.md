@@ -170,9 +170,9 @@ Three relationship keys let issues name each other:
   - Self-reference ignored; duplicate tokens write once.
 - Write the bare hex form in a relationship value (e.g.
   `dupe:aaaa1111`), not `dupe:hash:aaaa1111`. The embedded `hash:` form
-  is no longer hijacked (own hash = last standalone `hash:<hex>`,
-  ADR-0002 amendment) but the bare value is the convention and the web
-  UI highlight is the same.
+  is no longer hijacked (own hash = last candidate token, ADR-0002
+  amendment) but the bare value is the convention and the web UI
+  highlight is the same.
 
 ## How the hash is created
 
@@ -204,12 +204,19 @@ Consequences:
     close-time mint) retries against the hashes already present in
     `todo.txt` and `done.txt`, and fails loudly after 10 tries, so a
     duplicate token can never enter the Index.
-  * A line's **own hash** is the last standalone `hash:<hex>` word on
-    the line (ADR-0002 amendment, hash:329864d6). A `hash:` literal in
-    title prose (e.g. `` `hash:XYZ` ``) or embedded in another token
-    (`dupe:hash:<hex>`) is not the own hash: `show`, `close` and the
-    web UI compare the extracted own hash, never a substring. `close`
-    archives only the line whose own hash matches.
+  * A line's **own hash** is the last candidate token on the line
+    (ADR-0002 amendment, hash:329864d6, hash:0909170c, hash:57b9272a):
+    a `hash:<hex>` word optionally wrapped in punctuation
+    (`hash:deadbeef,`, `(hash:deadbeef)`, backticks, quotes, brackets).
+    A `hash:` literal in title prose (e.g. `` `hash:XYZ` ``) or
+    embedded in another token (`dupe:hash:<hex>`) is not a candidate:
+    `show`, `close` and the web UI compare the extracted own hash,
+    never a substring. `close` archives only the line whose own hash
+    matches. A line with two candidate tokens uses the last one, so
+    quote other hashes as `hash:<hex>` or bare hex, not as a second
+    token. Upgrade note: after upgrading, scan `todo.txt` + `done.txt`
+    comparing the old first-match hash against the new last-candidate
+    hash and report diffs before relying on the new rule.
   * Hashes are not reproducible (local clock, microsecond resolution)
     and nothing re-derives them: the `hash:` token in the Index, or in
     `done.txt` after closing, is the only record.

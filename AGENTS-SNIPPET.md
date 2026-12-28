@@ -89,6 +89,12 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
 - Fenced blocks and checklists can be bulk-imported from a markdown
   plan: md2todo.py file.md (--dry-run previews; default imports
   top-level items only).
+- Changing how the tracker parses or resolves issues (hash tokens,
+  line rules, output, exit codes) is a behavior change: state old rule,
+  new rule, and who breaks, and get explicit user approval BEFORE
+  implementing. A filed "fix direction" is a proposal, not approval.
+  After the change, run an old-vs-new scan over every todo.txt/done.txt
+  line and report the diff. A green test suite alone is not approval.
 ```
 
 Related reading: `README.md` (full CLI reference: priority filter

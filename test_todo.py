@@ -509,6 +509,52 @@ class TestLocalIssueTracker(StoreTestCase):
         self.assertEqual(todo._hash_of_line(lines[1]), "bbbb2222",
                          "embedded dupe:hash:aaaa1111 must not hijack the own hash")
 
+    def test_own_hash_tolerates_wrapping_punctuation(self):
+        # hash:0909170c: trailing/leading punctuation around a hash token
+        # still counts as a candidate (the pre-own-hash-rule tolerance).
+        for punct_line, expected in (
+            ("2026-11-11 comma hash:dddd4444, end", "dddd4444"),
+            ("2026-11-11 paren hash:dddd4444) end", "dddd4444"),
+            ("2026-11-11 dot hash:dddd4444. end", "dddd4444"),
+            ("2026-11-11 semi hash:dddd4444; end", "dddd4444"),
+            ("2026-11-11 colon hash:dddd4444: end", "dddd4444"),
+            ('2026-11-11 quote hash:dddd4444" end', "dddd4444"),
+            ("2026-11-11 squote hash:dddd4444' end", "dddd4444"),
+            ("2026-11-11 tick `hash:dddd4444` end", "dddd4444"),
+            ("2026-11-11 lead (hash:dddd4444) end", "dddd4444"),
+            ("2026-11-11 bracket [hash:dddd4444] end", "dddd4444"),
+            ("2026-11-11 own hash:dddd4444, +proj", "dddd4444"),
+        ):
+            self.assertEqual(todo._hash_of_line(punct_line), expected,
+                             "punctuation-wrapped token lost: {!r}".format(punct_line))
+
+    def test_embedded_and_prose_hash_literals_are_not_candidates(self):
+        # Still rejected: embedded in another token, or non-hex prose.
+        self.assertIsNone(todo._hash_of_line("2026-11-11 dupe:hash:aaaa1111 only"))
+        self.assertIsNone(todo._hash_of_line("2026-11-11 make hash:<hex> primary"))
+        self.assertIsNone(todo._hash_of_line("2026-11-11 see hash:XYZ here"))
+        self.assertIsNone(todo._hash_of_line("2026-11-11 xhash:aaaa1111 end"))
+
+    def test_two_candidates_last_wins_and_close_is_safe(self):
+        # hash:57b9272a: two candidate tokens on one line; own = last.
+        todo.ensure_environment(self.store)
+        self._write_raw(self.store.todo_path,
+                        "2026-11-11 fix thing hash:aaaa1111 see hash:bbbb2222 +proj\n")
+        line = self._read_raw(self.store.todo_path).splitlines()[0]
+        self.assertEqual(todo._hash_of_line(line), "bbbb2222",
+                         "last candidate wins (append convention, ADR-0003)")
+        # The earlier hash is NOT a hash prefix of this line's own hash,
+        # but it stays in the derived title, so the title fall-through
+        # still reaches this same issue (existing ADR-0002 behavior).
+        self.assertEqual(todo._title_from_line(line),
+                         "fix thing hash:aaaa1111 see")
+        # Closing by the own hash archives that one line.
+        todo.cmd_close(_ns(identifier="hash:bbbb2222"), self.store)
+        self.assertEqual(self._read_raw(self.store.todo_path).splitlines(), [])
+        done = self._read_raw(self.store.done_path).splitlines()
+        self.assertEqual(len(done), 1)
+        self.assertIn("fix thing", done[0])
+
     def test_title_from_line_ignores_hash_literals_in_prose(self):
         # A title word that starts with hash: is prose, not the own hash.
         self.assertEqual(
