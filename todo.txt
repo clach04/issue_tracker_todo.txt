@@ -34,3 +34,4 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 (A) 2026-12-28 todo.py auto-creates empty todo.txt/done.txt/.issues on a bare run (silent shadowing of a worktree store) hash:bdc9bef2 +trackertool @techdebt
 (B) 2026-12-28 AGENTS.md line 13 "Be ultra-concise..." - suspected link to word soup and missing research records (untested) hash:71c7c158 +trackertool @docs
 (B) 2026-12-28 AGENTS.md: forbid unverified causal claims (state observed fact vs hypothesis separately) hash:a7f157b5 +trackertool @docs
+(B) 2026-12-28 Harness: gcm skill + git tool wording - agent should run git commit via bash (confirm gate already exists) hash:eae1db0e +harness @tooling
