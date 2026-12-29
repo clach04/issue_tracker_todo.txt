@@ -214,9 +214,11 @@ Consequences:
     never a substring. `close` archives only the line whose own hash
     matches. A line with two candidate tokens uses the last one, so
     quote other hashes as `hash:<hex>` or bare hex, not as a second
-    token. Upgrade note: after upgrading, scan `todo.txt` + `done.txt`
-    comparing the old first-match hash against the new last-candidate
-    hash and report diffs before relying on the new rule.
+    token. Upgrade note: after upgrading, run the old-vs-new scan over
+    `todo.txt` + `done.txt` before relying on the new rule. The scan
+    script is in the issue body of hash:cc877501 (`.issues/cc877501/
+    issue.md`, "Gap found 2026-12-27"); a `todo.py check` subcommand is
+    filed as hash:cc877501 and not implemented yet.
   * Hashes are not reproducible (local clock, microsecond resolution)
     and nothing re-derives them: the `hash:` token in the Index, or in
     `done.txt` after closing, is the only record.

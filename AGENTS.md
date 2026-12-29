@@ -24,6 +24,15 @@ approval. After approval, run an old-vs-new scan over every existing
 line and report the diff. Never ship a rule change on the strength of a
 green test suite alone.
 
+RECORD THE RUNNABLE ARTIFACT (HARD RULE):
+Any scan, repro, or verification command you run is a deliverable, not
+a throwaway: paste the exact command/script into the tracker issue
+(`issue.md` or a comment) before reporting its results. A doc (ADR,
+README, plan) that says "run a scan" or "reproduce with" must name a
+runnable command or a file that exists in the repo - never a procedure
+with no artifact. A scan result with no recorded reproducer is an
+incomplete result; a future reader cannot re-run or trust it.
+
 Prefer assertions with descriptive messages over try/catch.
 Use explicit type checks with no silent fallbacks; log actual vs expected types.
 Add TODO comments only for unresolved assumptions that affect correctness.

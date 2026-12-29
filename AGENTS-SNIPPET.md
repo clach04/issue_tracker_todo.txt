@@ -95,6 +95,9 @@ If cwd differs, set TODO_TRACKER_DIR=<repo root>.
   implementing. A filed "fix direction" is a proposal, not approval.
   After the change, run an old-vs-new scan over every todo.txt/done.txt
   line and report the diff. A green test suite alone is not approval.
+  Record the exact scan/repro command in the issue before reporting
+  results; a doc that says "run a scan" must name a runnable command or
+  a repo file, never a procedure with no artifact.
 ```
 
 Related reading: `README.md` (full CLI reference: priority filter

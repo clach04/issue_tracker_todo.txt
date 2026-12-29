@@ -33,3 +33,34 @@ Recommendations (2026-12-27): Codgent deepseek/deepseek-v4.1-flash-1214 (high)
 - Estimated effort: ~1-2 hours including tests and a README section.
 
 Open decision for the next session: subcommand vs flag (recommendation above is subcommand); whether to also offer `--json` for CI (recommend deferring until asked).
+
+## Gap found 2026-12-27: the documented upgrade scan has no runnable artifact
+
+ADR-0002's "pre-upgrade scan" and the README "Upgrade note" tell the upgrader to run a scan, but no script exists anywhere in the repo (no tools/*.py, no check subcommand; `grep` for the old-rule regex in *.py finds nothing but todo.py). The only artifact so far was a throwaway snippet pasted in chat, never saved to disk.
+
+Working scan script (verified 2026-12-27 against this repo and codgent): reads todo.txt + done.txt, compares the OLD first-regex hash (HASH_IN_LINE_RE first match) against the NEW last-candidate hash (todo._hash_of_line), prints file:line, old/new, and the line.
+
+```python
+import re, sys
+sys.path.insert(0, r'/c/code/py/issue_tracker_todo.txt')  # new todo.py
+import todo
+OLD = re.compile(r'hash:([0-9a-fA-F]+)')   # old first-match rule
+for name in ('todo.txt', 'done.txt'):
+    for n, l in enumerate(open(name, encoding='utf-8', errors='replace'), 1):
+        s = l.rstrip('\n')
+        m = OLD.search(s)
+        old = m.group(1) if m else None
+        new = todo._hash_of_line(s)
+        if old != new:
+            print(name, n, 'old=%r new=%r' % (old, new), '<-', s[:90])
+```
+
+Results: this repo 1 diff (todo.txt:32 old deadbeef -> new 0909170c); codgent todo.txt 1 diff (line 209 old 872e7148 -> new 68b538c3); done.txt 0 diffs in both; no duplicate own-hash tokens in either repo.
+
+Known limitations of the snippet vs the wanted check:
+- It prints only the first and last hash refs (the `<-` line tail is truncated at 90 chars), not ALL refs on the line. The check must list every hash ref in order (user requirement 2026-12-27).
+- It does not count candidate tokens per line, so a line with 3 candidates shows only old/new, not the middle one.
+- It does not detect duplicate own-hash tokens across files.
+- It needs the new todo.py on sys.path; a self-contained check subcommand would not.
+
+A second gap: ADR-0002 and README point at "a scan" without naming a tool or file, so a reader cannot find anything to run. Whatever lands (check subcommand, or an interim script), the ADR/README wording should name the actual command/file.
