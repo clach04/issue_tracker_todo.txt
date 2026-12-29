@@ -1404,8 +1404,12 @@ def _check_line_codes(line, own_hash, seen_own, all_own_hashes):
     return codes
 
 
-def _check_row_detail(line, own_hash, old_hash):
-    """Build the detail text after `file:line: <codes>: ` (ADR-0024)."""
+def _check_row_detail(line, own_hash, old_hash, also_on=None):
+    """Build the detail text after `file:line: <codes>: ` (ADR-0024).
+
+    `also_on` lists the other `file:line` locations that share this own
+    hash (duplicate-hash proof: the row names where else the hash is).
+    """
     refs = _check_refs(line)
     parts = ["own hash {}".format(own_hash if own_hash is not None else 'none')]
     if refs:
@@ -1415,6 +1419,8 @@ def _check_row_detail(line, own_hash, old_hash):
         parts.append("old first-match {} -> last-candidate {}".format(
             old_hash if old_hash is not None else 'none',
             own_hash if own_hash is not None else 'none'))
+    if also_on:
+        parts.append("also on " + ", ".join(also_on))
     return "; ".join(parts)
 
 
@@ -1434,16 +1440,19 @@ def cmd_check(args, store=None, out=None, err=None):
     # and ghost-ref can be decided before any row is emitted.
     file_lines = []
     seen_own = {}
+    own_locations = {}
     all_own_hashes = set()
     for path, label in ((store.todo_path, 'todo.txt'),
                         (store.done_path, 'done.txt')):
         lines = _check_read_index_lines(path, label)
         file_lines.append((label, lines))
-        for raw in lines:
+        for n, raw in enumerate(lines, 1):
             h = _hash_of_line(raw.strip())
             if h:
                 key = h.lower()
                 seen_own[key] = seen_own.get(key, 0) + 1
+                own_locations.setdefault(key, []).append(
+                    "{}:{}".format(label, n))
                 all_own_hashes.add(key)
 
     # Pass 2: classify each non-blank Index line, in file order.
@@ -1458,8 +1467,14 @@ def cmd_check(args, store=None, out=None, err=None):
             old_hash = old_m.group(1) if old_m else None
             codes = _check_line_codes(line, own_hash, seen_own, all_own_hashes)
             if codes:
+                also_on = None
+                if own_hash is not None and 'duplicate-hash' in codes:
+                    me = "{}:{}".format(label, n)
+                    also_on = [loc for loc in own_locations.get(own_hash.lower(), [])
+                               if loc != me]
                 rows.append((label, n, codes,
-                             _check_row_detail(line, own_hash, old_hash)))
+                             _check_row_detail(line, own_hash, old_hash,
+                                               also_on=also_on)))
 
     # Orphan dirs: .issues/<name>/ whose name is no line's own hash.
     orphan_dirs = []

@@ -329,7 +329,7 @@ and the new last-candidate rule disagree. Non-hex prose (`hash:XYZ`,
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | `unhashed`       | non-blank Index line with no candidate hash token                                                                                                                       | no (row prints, exit 0) unless `--require-hash` |
 | `multi-hash`     | more than one candidate hash token on a line; last wins, so the identity can flip                                                                                       | yes                                             |
-| `duplicate-hash` | the same own hash on more than one line (across `todo.txt` + `done.txt`)                                                                                                | yes                                             |
+| `duplicate-hash` | the same own hash on more than one line (across `todo.txt` + `done.txt`); the row names the other lines: `also on todo.txt:117`                                         | yes                                             |
 | `embedded-hash`  | a valid `hash:<hex>` glued inside a larger word (`dupe:hash:aaaa1111`); convert it to a Relationship Token (`related:aaaa1111`) or the bare hex form (`dupe:aaaa1111`)  | yes                                             |
 | `ghost-ref`      | a Relationship Token (`related:` / `dupe:` / `duplicated-by:`) naming a hash that is on no Index line (a 4-8 hex prefix resolves against any line's own hash, ADR-0023) | yes                                             |
 | `orphan-dir`     | a `.issues/<name>/` directory whose name is no line's own hash                                                                                                          | yes                                             |
@@ -357,6 +357,9 @@ check: K problem row(s), F finding(s) (todo.txt: A, done.txt: B, .issues: C prob
 
 - `K` = problem rows (problem lines + orphan dirs); `F` = codes across
   all rows.
+- A `duplicate-hash` row ends with `also on <file>:<line>[, ...]` naming
+  every other line that shares the own hash (never itself), so the row
+  carries its own proof.
 - `A` / `B` / `C` = problem rows per source: lines in `todo.txt`, lines
   in `done.txt`, orphan `.issues/` dirs. They sum to `K`.
 - `scanned N + M lines` = total lines read (`todo.txt` + `done.txt`,

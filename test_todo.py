@@ -2678,6 +2678,9 @@ class TestCheck(StoreTestCase):
         self.assertEqual(code, 1, err)
         self.assertIn('todo.txt:1: duplicate-hash:', out)
         self.assertIn('done.txt:1: duplicate-hash:', out)
+        self.assertIn('also on done.txt:1', out,
+                      'duplicate-hash row must name the other line')
+        self.assertIn('also on todo.txt:1', out)
 
     def test_ghost_ref_is_a_finding(self):
         self._write('todo.txt', '(A) 2026-01-01 link related:9999aaaa hash:aaaa1111\n')
@@ -2757,6 +2760,21 @@ class TestCheck(StoreTestCase):
         code, out, err = self._run(['check', '--dir', store])
         self.assertEqual(code, 0, err)
         self.assertIn('check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned 1 + 0 lines)', out)
+
+    def test_duplicate_hash_lists_all_other_locations(self):
+        self._write('todo.txt', '(A) one hash:aaaa1111\n'
+                                '(B) two hash:aaaa1111\n'
+                                '(C) three hash:aaaa1111\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 four hash:aaaa1111\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        rows = dict((l.split(': ', 1)[0], l) for l in out.splitlines()
+                    if 'duplicate-hash' in l)
+        self.assertIn('also on todo.txt:2, todo.txt:3, done.txt:1', rows['todo.txt:1'])
+        self.assertIn('also on todo.txt:1, todo.txt:3, done.txt:1', rows['todo.txt:2'])
+        self.assertIn('also on todo.txt:1, todo.txt:2, todo.txt:3', rows['done.txt:1'])
+        self.assertNotIn('also on todo.txt:1, todo.txt:2, todo.txt:3, done.txt:1',
+                         rows['todo.txt:1'], 'a row must not list itself')
 
     def test_all_codes_are_in_the_adr_list(self):
         self._write('todo.txt',

@@ -36,7 +36,9 @@ Decision: `todo.py check` is a read-only audit subcommand.
   last-candidate Y` when they differ.
 - Output: one row per problem line, codes combined, all `hash:<hex>`
   refs on the row in order with `(candidate)` / `(candidate, own)` /
-  `(embedded)` flags; orphan row `.issues/<hash>: orphan-dir: ...`;
+  `(embedded)` flags; a `duplicate-hash` row ends with `also on
+  <file>:<line>[, ...]` naming every other line sharing the own hash
+  (never itself); orphan row `.issues/<hash>: orphan-dir: ...`;
   order todo.txt, done.txt, orphan dirs sorted; rows and a closing
   summary line on stdout, errors on stderr. Summary:
   `check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned
