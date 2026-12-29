@@ -64,3 +64,20 @@ Known limitations of the snippet vs the wanted check:
 - It needs the new todo.py on sys.path; a self-contained check subcommand would not.
 
 A second gap: ADR-0002 and README point at "a scan" without naming a tool or file, so a reader cannot find anything to run. Whatever lands (check subcommand, or an interim script), the ADR/README wording should name the actual command/file.
+
+Closed 2026-12-28: fixed.
+
+Delivered by commits fbdc4d9 (check subcommand, ADR-0024, README section,
+CONTEXT terms, tests) and 43a455d (summary shows per-file problem counts
+and labeled scan totals); done.txt:41 reworded in cf9d503.
+
+Evidence:
+- `py -3 todo.py check` -> `check: clean (todo.txt: 0, done.txt: 0,
+  .issues: 0 problem; scanned 33 + 41 lines)`, exit 0.
+- `py -3 -m unittest test_todo` -> 185 OK; `py -2 -m unittest test_todo`
+  -> 185 OK; `test_webui` 60 OK (2 skipped) py2+py3.
+- Design decisions recorded in the grill-ask comments
+  20261229_050553.md and 20261229_052014.md; contract in ADR-0024;
+  runnable artifact = `todo.py check` itself (README "Checking the
+  store").
+- Spawned: hash:d406258f (alternative one-row-per-finding layout).
