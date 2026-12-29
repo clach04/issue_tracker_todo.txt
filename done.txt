@@ -40,3 +40,4 @@ x 2026-12-27 (A) 2026-12-26 hash: token substring collision: a title or token co
 x 2026-12-27 (A) 2026-12-27 Own-hash rule ambiguity: two standalone hash:<hex> words on one line flip the issue identity (first vs last) hash:57b9272a +trackertool @bug
 x 2026-12-27 (A) 2026-12-27 Own-hash rule regression: trailing punctuation (hash:<hex>, / ) / .) no longer recognized as a hash token hash:0909170c +trackertool @bug
 x 2026-12-28 (A) 2026-12-27 Add read-only `check` (or `hash --check`) subcommand: report every hash ref per line, multi-candidate lines, old-vs-new diffs, duplicate tokens related:329864d6 related:57b9272a hash:cc877501 +trackertool @feature
+x 2026-12-28 (B) 2026-12-28 Web UI should have clickable links for done.txt hashes like todo.txt hash:2e6dd1a7

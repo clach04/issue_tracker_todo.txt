@@ -203,8 +203,28 @@ class TestWebUI(StoreTestCase):
         self.assertIn('<span class="todotxt">x 2026-', text)
         self.assertIn('doomed issue', text)
         done_part = text[text.rindex('Closed Issues'):]
-        self.assertNotIn('href="/show/', done_part,
-                         'done.txt lines should not be links')
+        # hash:2e6dd1a7: done.txt rows link to the show page exactly like
+        # todo.txt rows (whole line wrapped in the link, copy button
+        # sibling outside it).
+        self.assertIn('href="/show/{}"'.format(h), done_part,
+                      'done.txt lines should link to the show page')
+        self.assertIn('</a><span class="copy-btn"', done_part,
+                      'copy button must stay outside the row link')
+
+    def test_index_done_section_unhashed_line_not_linked(self):
+        # hash:2e6dd1a7: an Unhashed Line in done.txt has no hash to
+        # target, so it stays plain text (no link, no copy button).
+        h = self._add('doomed unhashed issue')
+        todo.cmd_close(_ns(identifier=h, verbose=False), self.store)
+        with open(self.store.done_path, 'a') as f:
+            f.write('x 2026-12-28 hand-written closed line\n')
+        status, headers, body = _call(_environ('/'))
+        self.assertEqual(status, '200 OK')
+        text = body.decode('utf-8')
+        done_part = text[text.rindex('Closed Issues'):]
+        self.assertIn('hand-written closed line', done_part)
+        self.assertEqual(done_part.count('href="/show/'), 1,
+                         'only the hashed done.txt row is a link')
 
     def test_index_done_section_absent_when_empty(self):
         # Fresh dir: no done.txt -> no details section.
@@ -715,6 +735,9 @@ class TestMakeApp(StoreTestCase):
         # Mounted at /tracker/: every generated link and asset URL carries
         # the prefix, so the browser stays inside the mount point.
         h = self._add_in_store('prefixed issue')
+        # hash:2e6dd1a7: done.txt rows also honor the mount prefix.
+        closed_h = self._add_in_store('prefixed closed issue')
+        todo.cmd_close(_ns(identifier=closed_h, verbose=False), self.store)
         att_dir = os.path.join(self.store.issues_dir, h, 'attachments')
         os.makedirs(att_dir)
         with open(os.path.join(att_dir, 'log.txt'), 'wb') as f:
@@ -725,6 +748,9 @@ class TestMakeApp(StoreTestCase):
         self.assertEqual(status, '200 OK')
         text = body.decode('utf-8')
         self.assertIn('href="/tracker/show/{}"'.format(h), text)
+        done_part = text[text.rindex('Closed Issues'):]
+        self.assertIn('href="/tracker/show/{}"'.format(closed_h), done_part)
+        self.assertNotIn('href="/show/', done_part)
         self.assertNotIn('href="/show/', text)
         self.assertIn('src="/tracker/static/webui.js?v=', text)
         self.assertIn('src="/tracker/static/highlight-', text)

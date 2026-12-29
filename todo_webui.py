@@ -415,15 +415,16 @@ class _App(object):
         body = ('<h1>Open Issues</h1>'
                 '<table class="issues">' + _issue_table_head()
                 + ''.join(rows) + '</tbody></table>')
-        body += self._done_section()
+        body += self._done_section(prefix)
         return _respond('200 OK', _page('Open Issues', body,
                                         scripts='todotxt', prefix=prefix,
                                         assets=self.assets))
 
-    def _done_section(self):
+    def _done_section(self, prefix):
         # done.txt listing under a collapsed <details> (ADR-0010). Same
-        # grammar as todo.txt; no links (closed issues are reachable by
-        # hash from the show page).
+        # grammar as todo.txt and, since hash:2e6dd1a7, the same whole-line
+        # link to the show page (/show/<hash> resolves closed issues and
+        # shows the closed badge). Unhashed lines stay plain text.
         done_path = self.store.done_path
         if not os.path.exists(done_path):
             return ''
@@ -433,13 +434,13 @@ class _App(object):
             if not line:
                 continue
             h = todo._hash_of_line(line)
-            cell = _todotxt_span(line)
             if h:
-                # Closed issues are reachable by hash; copy button sits
-                # outside the row cell (no link here, but keep siblings
-                # consistent with the todo.txt table).
-                cell += '<span class="copy-btn" data-copy="hash:{}">&#x29C9;</span>'.format(
+                cell = '<a href="{}/show/{}">{}</a><span class="copy-btn" data-copy="hash:{}">&#x29C9;</span>'.format(
+                    prefix, _html_escape(h), _todotxt_span(line),
                     _html_escape(h))
+            else:
+                # Unhashed Line: plain text, no link (no hash to target).
+                cell = _todotxt_span(line)
             rows.append('<tr><td>{}</td><td class="prio"></td>'
                         '<td class="date"></td><td class="issue">{}</td></tr>'
                         .format(idx, cell))
