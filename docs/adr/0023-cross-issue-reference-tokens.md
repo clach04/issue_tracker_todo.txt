@@ -25,7 +25,12 @@ value (non-hex, too short) is ordinary prose, never an error. A token
 is recognized anywhere in an Index line, issue.md or a comment. Tokens
 are **informational only**: `show`, `list` and `close` never traverse
 them, and a dangling hash (absent from `todo.txt` and `done.txt`) is
-tolerated.
+tolerated by those commands: never an error, never traversed. Tolerated
+means "not fatal", not "correct": a link to a hash that is on no line
+is a real user mistake (typo, deleted line, wrong hex), so `todo.py
+check` reports it as `ghost-ref` and exits 1 (ADR-0024). A missing
+target is still not a reason to fail `show`/`list`/`close` or to reject
+a comment file.
 
 Symmetry: both sides are written. `close` maintains the other side for
 tokens on the **closing issue's Index line only** (never issue.md or
@@ -58,8 +63,10 @@ Considered options:
 - One key (`related:` only): rejected; a tool cannot tell a duplicate
   from a mere link.
 - Reuse topydo `p:`: rejected; needs a second `id:` scheme.
-- Strict validation (fail on bad value / missing target): rejected;
-  tokens are informational and comments are byte-faithful.
+- Strict validation (fail on bad value / missing target): rejected for
+  the resolver path - tokens are informational and comments are
+  byte-faithful. Reporting a missing target is `todo.py check`'s job
+  (`ghost-ref`, ADR-0024), not a resolver error.
 - Auto-close dupes when closing the canonical: rejected; a bulk side
   effect from one command can archive work unexpectedly.
 - A `todo.py link` subcommand: deferred (plan TODO); the convention is

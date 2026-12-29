@@ -30,3 +30,5 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 2026-11-13 consider color output, if only for number and hash in `list` hash:f7f5472f
 (C) 2026-12-16 web UI: show Priority column as bare letter, not raw '(A)' token hash:3f7ccf71 +trackertool @feature
 (C) 2026-12-28 Alternative `check` output layout: one row per finding (not per problem line) hash:d406258f +trackertool @feature
+(C) 2026-12-28 `close` should prints a Note when a relationship token on the closing line names no line hash:ea09115d +trackertool @feature
+(B) 2026-12-28 Web UI should have clickable links for done.txt hashes like todo.txt hash:2e6dd1a7
