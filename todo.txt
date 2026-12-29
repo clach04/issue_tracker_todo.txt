@@ -31,3 +31,6 @@ add support to sync with GitHub issues @feature hash:cfc7b903
 (C) 2026-12-16 web UI: show Priority column as bare letter, not raw '(A)' token hash:3f7ccf71 +trackertool @feature
 (C) 2026-12-28 Alternative `check` output layout: one row per finding (not per problem line) hash:d406258f +trackertool @feature
 (C) 2026-12-28 `close` should prints a Note when a relationship token on the closing line names no line hash:ea09115d +trackertool @feature
+(A) 2026-12-28 todo.py auto-creates empty todo.txt/done.txt/.issues on a bare run (silent shadowing of a worktree store) hash:bdc9bef2 +trackertool @techdebt
+(B) 2026-12-28 AGENTS.md line 13 "Be ultra-concise..." - suspected link to word soup and missing research records (untested) hash:71c7c158 +trackertool @docs
+(B) 2026-12-28 AGENTS.md: forbid unverified causal claims (state observed fact vs hypothesis separately) hash:a7f157b5 +trackertool @docs
