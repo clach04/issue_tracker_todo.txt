@@ -351,13 +351,16 @@ codes combined (e.g. `done.txt:41: multi-hash: ...`).
 Summary line (always last):
 
 ```text
-check: clean (todo.txt N lines, done.txt M lines)
-check: K problem row(s), F finding(s) (todo.txt N lines, done.txt M lines)
+check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned N + M lines)
+check: K problem row(s), F finding(s) (todo.txt: A, done.txt: B, .issues: C problem; scanned N + M lines)
 ```
 
-`K` is the number of problem rows (problem lines + orphan dirs); `F`
-is the number of codes across all rows. Line counts include blank
-lines.
+- `K` = problem rows (problem lines + orphan dirs); `F` = codes across
+  all rows.
+- `A` / `B` / `C` = problem rows per source: lines in `todo.txt`, lines
+  in `done.txt`, orphan `.issues/` dirs. They sum to `K`.
+- `scanned N + M lines` = total lines read (`todo.txt` + `done.txt`,
+  blank lines included). It is a scan total, NOT a problem count.
 
 ### Example
 
@@ -366,7 +369,7 @@ upgrade diff):
 
 ```text
 todo.txt:1: multi-hash: own hash 0909170c; refs: hash:deadbeef (candidate), hash:0909170c (candidate, own); old first-match deadbeef -> last-candidate 0909170c
-check: 1 problem row(s), 1 finding(s) (todo.txt 1 lines, done.txt 0 lines)
+check: 1 problem row(s), 1 finding(s) (todo.txt: 1, done.txt: 0, .issues: 0 problem; scanned 1 + 0 lines)
 ```
 
 Fix: reword the title to quote the bare hex (`deadbeef`) or use a

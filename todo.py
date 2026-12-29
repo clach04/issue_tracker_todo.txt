@@ -1473,22 +1473,28 @@ def cmd_check(args, store=None, out=None, err=None):
     require_hash = bool(getattr(args, 'require_hash', False))
     problem_rows = 0
     finding_count = 0
+    problems_by_file = {'todo.txt': 0, 'done.txt': 0, '.issues': 0}
     for label, n, codes, detail in rows:
         if require_hash or any(c not in CHECK_INFO_CODES for c in codes):
             problem_rows += 1
+            problems_by_file[label] += 1
         finding_count += len(codes)
         _print_encoded("{}:{}: {}: {}".format(label, n, ', '.join(codes), detail),
                        stream=out)
     for name in orphan_dirs:
         problem_rows += 1
         finding_count += 1
+        problems_by_file['.issues'] += 1
         _print_encoded(
             ".issues/{}: orphan-dir: no line in todo.txt or done.txt".format(name),
             stream=out)
 
     n_todo = len(file_lines[0][1])
     n_done = len(file_lines[1][1])
-    counts = "(todo.txt {} lines, done.txt {} lines)".format(n_todo, n_done)
+    counts = ("(todo.txt: {}, done.txt: {}, .issues: {} problem; "
+              "scanned {} + {} lines)".format(
+                  problems_by_file['todo.txt'], problems_by_file['done.txt'],
+                  problems_by_file['.issues'], n_todo, n_done))
     if finding_count == 0:
         _print_encoded("check: clean {}".format(counts), stream=out)
         return 0

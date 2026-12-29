@@ -2587,9 +2587,9 @@ class TestCheck(StoreTestCase):
         self._clean_store()
         code, out, err = self._run(['check'])
         self.assertEqual(code, 0, err)
-        self.assertIn('check: clean (todo.txt 1 lines, done.txt 1 lines)', out)
+        self.assertIn('check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned 1 + 1 lines)', out)
         self.assertEqual(out.splitlines()[-1],
-                         'check: clean (todo.txt 1 lines, done.txt 1 lines)')
+                         'check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned 1 + 1 lines)')
 
     def test_read_only_never_creates_or_rewrites(self):
         # Missing .issues/ must stay missing; file mtimes must not change.
@@ -2716,7 +2716,7 @@ class TestCheck(StoreTestCase):
                       lines)
         self.assertFalse(any('aaaa1111' in l for l in lines),
                          'a dir matching a line own hash is not an orphan')
-        self.assertIn('check: 1 problem row(s), 1 finding(s) (todo.txt 1 lines, done.txt 1 lines)',
+        self.assertIn('check: 1 problem row(s), 1 finding(s) (todo.txt: 0, done.txt: 0, .issues: 1 problem; scanned 1 + 1 lines)',
                       lines[-1])
 
     def test_row_order_is_todo_then_done_then_orphans(self):
@@ -2756,7 +2756,7 @@ class TestCheck(StoreTestCase):
             f.write('')
         code, out, err = self._run(['check', '--dir', store])
         self.assertEqual(code, 0, err)
-        self.assertIn('check: clean (todo.txt 1 lines, done.txt 0 lines)', out)
+        self.assertIn('check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned 1 + 0 lines)', out)
 
     def test_all_codes_are_in_the_adr_list(self):
         self._write('todo.txt',
@@ -2795,7 +2795,7 @@ class TestCheck(StoreTestCase):
         self._write('done.txt', '')
         code, out, err = self._run(['check'])
         self.assertEqual(code, 0, err)
-        self.assertIn('(todo.txt 2 lines, done.txt 0 lines)', out)
+        self.assertIn('scanned 2 + 0 lines', out)
 
 if __name__ == '__main__':
     unittest.main()

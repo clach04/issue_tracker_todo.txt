@@ -39,8 +39,13 @@ Decision: `todo.py check` is a read-only audit subcommand.
   `(embedded)` flags; orphan row `.issues/<hash>: orphan-dir: ...`;
   order todo.txt, done.txt, orphan dirs sorted; rows and a closing
   summary line on stdout, errors on stderr. Summary:
-  `check: clean (todo.txt N lines, done.txt M lines)` or
-  `check: K problem row(s), F finding(s) (...)` (K = rows, F = codes).
+  `check: clean (todo.txt: 0, done.txt: 0, .issues: 0 problem; scanned
+  N + M lines)` or `check: K problem row(s), F finding(s) (todo.txt: A,
+  done.txt: B, .issues: C problem; scanned N + M lines)`: K = rows,
+  F = codes, A/B/C = problem rows per source (they sum to K), N + M =
+  total lines read (blank lines included) - a scan total, not a problem
+  count (amended 2026-12-28: the unlabeled `(todo.txt N lines, ...)`
+  form read as a problem count).
 
 Considered options:
 
