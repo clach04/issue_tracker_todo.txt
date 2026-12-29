@@ -16,13 +16,13 @@ agents should follow, reasons inline. See its header for usage.
 
 ## Features
 
-  - **Standard Library Only**: Written in pure Python, compatible with both **Python 2 (2.7+)** and **Python 3**. No external dependencies required!
-  - **`todo.txt` Compatible Index**: Open tasks live in a human-readable `todo.txt` file at your repo root, extended with clean custom metadata (`hash:ABC12345`).
-  - **Automatic Archiving**: Closed issues migrate automatically from `todo.txt` to `done.txt`, keeping your active view clean and lightweight.
-  - **Rich Flat-File Details**: Issues with a description get a sibling `.issues/<hash>/` directory:
-    - `issue.md`: The primary issue body/description.
-    - `comments/`: Chronological comment markdown files named with UTC timestamps (`YYYYMMDD_HHMMSS.md`). Created on first comment.
-    - `attachments/`: A dedicated folder for screenshots, logs, or associated files.
+  * **Standard Library Only**: Written in pure Python, compatible with both **Python 2 (2.7+)** and **Python 3**. No external dependencies required!
+  * **`todo.txt` Compatible Index**: Open tasks live in a human-readable `todo.txt` file at your repo root, extended with clean custom metadata (`hash:ABC12345`).
+  * **Automatic Archiving**: Closed issues migrate automatically from `todo.txt` to `done.txt`, keeping your active view clean and lightweight.
+  * **Rich Flat-File Details**: Issues with a description get a sibling `.issues/<hash>/` directory:
+      * `issue.md`: The primary issue body/description.
+      * `comments/`: Chronological comment markdown files named with UTC timestamps (`YYYYMMDD_HHMMSS.md`). Created on first comment.
+      * `attachments/`: A dedicated folder for screenshots, logs, or associated files.
 
     Title-only issues (added without `-d`) live in `todo.txt` alone until their first comment or `edit`, which lazily creates the directory.
 
@@ -37,32 +37,32 @@ agents should follow, reasons inline. See its header for usage.
 `todo.txt` is **chronological**: `add` appends, exactly as `close`
 appends to `done.txt` (ADR-0004).
 
-- **`add` appends, so it never renumbers.** An Index line number is
-  stable only while the issue stays open: `close` removes its line and
-  shifts every later line number up, and hand edits to `todo.txt` can
-  renumber too. For a reference that survives closing and renumbering,
-  copy the `hash:<hex>` identifier instead.
-- `add` prints the new number:
-  `Created issue [<hash>] at line N: '<title>'`.
-- A `todo.txt` written before this change is reverse-chronological (the
-  old `add` prepended). No migration is needed: `--reverse` reads such a
-  file oldest-first, and new issues simply append below the old ones.
-- Display order may differ from Index order once `--sort` or
-  `--reverse` are used, but every printed row keeps its **true Index
-  line number**, so sorted output is visibly non-monotonic. The number
-  always means "the Index line", never "the row on screen".
+  * **`add` appends, so it never renumbers.** An Index line number is
+    stable only while the issue stays open: `close` removes its line and
+    shifts every later line number up, and hand edits to `todo.txt` can
+    renumber too. For a reference that survives closing and renumbering,
+    copy the `hash:<hex>` identifier instead.
+  * `add` prints the new number:
+    `Created issue [<hash>] at line N: '<title>'`.
+  * A `todo.txt` written before this change is reverse-chronological (the
+    old `add` prepended). No migration is needed: `--reverse` reads such a
+    file oldest-first, and new issues simply append below the old ones.
+  * Display order may differ from Index order once `--sort` or
+    `--reverse` are used, but every printed row keeps its **true Index
+    line number**, so sorted output is visibly non-monotonic. The number
+    always means "the Index line", never "the row on screen".
 
 ## Filtering by priority
 
 `list -p` / `--priority-filter` takes a **spec**, not a letter lookup
 (ADR-0005). `A` is highest, `Z` lowest.
 
-| Spec | Meaning | Matches |
-| --- | --- | --- |
-| `C` | exact | `(C)` only |
+| Spec  | Meaning          | Matches             |
+| ----- | ---------------- | ------------------- |
+| `C`   | exact            | `(C)` only          |
 | `A-C` | range, inclusive | `(A)`, `(B)`, `(C)` |
-| `C+` | C **and better** | `(A)`..`(C)` |
-| `C-` | C **and worse** | `(C)`..`(Z)` |
+| `C+`  | C **and better** | `(A)`..`(C)`        |
+| `C-`  | C **and worse**  | `(C)`..`(Z)`        |
 
 ```text
 todo.py list -p A-C          # A through C
@@ -70,23 +70,23 @@ todo.py list -p B+           # B and better (A, B) - the "do this next" list
 todo.py list -p B+ --sort priority
 ```
 
-- Case-insensitive; surrounding whitespace is trimmed.
-- The bound forms take any letter: `A-` is every prioritised issue,
-  `Z+` its mirror. `A-Z` is the "prioritised only" filter.
-- **Unprioritised issues never match** a spec: a missing priority is not
-  a priority, and `--sort priority` puts them last.
-- Rejected loudly (exit 1) with the accepted shapes in the message:
-  `ABC`, `-C`, `A-Z-`, and a **swapped range** like `C-A` (never
-  silently swapped - an empty list after a bad guess reads as "no
-  matching issues"). A spec starting with `-` needs the attached form,
-  `--priority-filter=-C`, because `-p -C` is swallowed by the option
-  parser.
-- `list --closed` accepts an **exact letter only** (`-p C`). Archived
-  lines are not reliably parseable for priority yet (hash:b8480e3f), so
-  any grammar spec on `--closed` fails loudly rather than printing an
-  empty list.
-- `add` keeps `-p` / `--priority`: it *sets* a priority, `list`
-  *filters* by one.
+  * Case-insensitive; surrounding whitespace is trimmed.
+  * The bound forms take any letter: `A-` is every prioritised issue,
+    `Z+` its mirror. `A-Z` is the "prioritised only" filter.
+  * **Unprioritised issues never match** a spec: a missing priority is not
+    a priority, and `--sort priority` puts them last.
+  * Rejected loudly (exit 1) with the accepted shapes in the message:
+    `ABC`, `-C`, `A-Z-`, and a **swapped range** like `C-A` (never
+    silently swapped - an empty list after a bad guess reads as "no
+    matching issues"). A spec starting with `-` needs the attached form,
+    `--priority-filter=-C`, because `-p -C` is swallowed by the option
+    parser.
+  * `list --closed` accepts an **exact letter only** (`-p C`). Archived
+    lines are not reliably parseable for priority yet (hash:b8480e3f), so
+    any grammar spec on `--closed` fails loudly rather than printing an
+    empty list.
+  * `add` keeps `-p` / `--priority`: it *sets* a priority, `list`
+    *filters* by one.
 
 ## Sorting the list
 
@@ -102,27 +102,27 @@ todo.py list -r                    # reversed Index order
 todo.py list --closed --sort date  # view flags apply to the Archive too
 ```
 
-- Every row keeps its **true Index line number**, so sorted output is
-  visibly non-monotonic (rows print as `2`, `3`, `1`). The number always
-  means the Index line, never the row position.
-- Ties keep Index order (stable sort), in both directions.
-- **`date` key**: the first date token on the line; on an archived line,
-  the first date token after the `x <completion-date>` prefix.
-  *Caveat*: a line with no date token sorts into an **undated bucket
-  that is always last**, so `--sort date -r` is not a byte-for-byte
-  reversal of `--sort date`. Pre-append `todo.txt` files (and every
-  hand-written line) frequently lack a date token.
-- **`priority` key**: `(A)`..`(Z)` in order, unprioritised **last**. A
-  missing priority is not "highest".
-- Buckets (undated, unprioritised) stay last under `--reverse`: only the
-  sortable block is reversed, so `--sort priority -r` still shows
-  prioritised work first.
-- `-r` without `--sort` is just reversed Index order - one rule, no
-  special case. On a pre-append (reverse-chronological) file it is the
-  cheapest way to read oldest-first.
-- There is no `--sort hash`: an 8-hex token has no ordering meaning, and
-  file order already provides a stable arbitrary order. There is no `-s`
-  short flag for `--sort` (deferred, hash:50000d8e).
+  * Every row keeps its **true Index line number**, so sorted output is
+    visibly non-monotonic (rows print as `2`, `3`, `1`). The number always
+    means the Index line, never the row position.
+  * Ties keep Index order (stable sort), in both directions.
+  * **`date` key**: the first date token on the line; on an archived line,
+    the first date token after the `x <completion-date>` prefix.
+    *Caveat*: a line with no date token sorts into an **undated bucket
+    that is always last**, so `--sort date -r` is not a byte-for-byte
+    reversal of `--sort date`. Pre-append `todo.txt` files (and every
+    hand-written line) frequently lack a date token.
+  * **`priority` key**: `(A)`..`(Z)` in order, unprioritised **last**. A
+    missing priority is not "highest".
+  * Buckets (undated, unprioritised) stay last under `--reverse`: only the
+    sortable block is reversed, so `--sort priority -r` still shows
+    prioritised work first.
+  * `-r` without `--sort` is just reversed Index order - one rule, no
+    special case. On a pre-append (reverse-chronological) file it is the
+    cheapest way to read oldest-first.
+  * There is no `--sort hash`: an 8-hex token has no ordering meaning, and
+    file order already provides a stable arbitrary order. There is no `-s`
+    short flag for `--sort` (deferred, hash:50000d8e).
 
 ## todo.txt key value pairs
 
@@ -141,10 +141,10 @@ Here is a breakdown of the key-value pairs and metadata tags utilized by the loc
 
 Three relationship keys let issues name each other:
 
-| Key | Written on | Means |
-| --- | --- | --- |
-| `related:<hex>` | either issue | generic link |
-| `dupe:<hex>` | the duplicate | this issue duplicates `<hex>` |
+| Key                   | Written on    | Means                               |
+| --------------------- | ------------- | ----------------------------------- |
+| `related:<hex>`       | either issue  | generic link                        |
+| `dupe:<hex>`          | the duplicate | this issue duplicates `<hex>`       |
 | `duplicated-by:<hex>` | the canonical | this issue is duplicated by `<hex>` |
 
 ```text
@@ -152,27 +152,27 @@ Three relationship keys let issues name each other:
 (B) 2026-11-11 Dupe of it dupe:aaaa1111 hash:bbbb2222 +trackertool
 ```
 
-- Value = 4-8 hex chars, standalone word. Always write 8 lowercase hex;
-  a shorter prefix or uppercase hex is accepted on read. A non-hex or
-  too-short value is ordinary prose, never an error.
-- Recognized anywhere in an Index line, `issue.md` or a comment. Tokens
-  are informational only: `show`/`list` never traverse them, and a
-  dangling hash is tolerated.
-- Both sides are expected. `close` maintains the other side for tokens
-  on the closing issue's **Index line** (never `issue.md`/comments):
-  `dupe:` <-> `duplicated-by:`, `related:` <-> `related:`.
-  - Target open: the counterpart token is appended at the end of the
-    target's Index line, unless the same key already names that hash
-    there (case-insensitive). Close prints a Note.
-  - Target absent or archived: skipped, with a Note.
-  - Ambiguous prefix (matches several issues): loud error, exit 1,
-    nothing archived.
-  - Self-reference ignored; duplicate tokens write once.
-- Write the bare hex form in a relationship value (e.g.
-  `dupe:aaaa1111`), not `dupe:hash:aaaa1111`. The embedded `hash:` form
-  is no longer hijacked (own hash = last candidate token, ADR-0002
-  amendment) but the bare value is the convention and the web UI
-  highlight is the same.
+  * Value = 4-8 hex chars, standalone word. Always write 8 lowercase hex;
+    a shorter prefix or uppercase hex is accepted on read. A non-hex or
+    too-short value is ordinary prose, never an error.
+  * Recognized anywhere in an Index line, `issue.md` or a comment. Tokens
+    are informational only: `show`/`list` never traverse them, and a
+    dangling hash is tolerated.
+  * Both sides are expected. `close` maintains the other side for tokens
+    on the closing issue's **Index line** (never `issue.md`/comments):
+    `dupe:` <-> `duplicated-by:`, `related:` <-> `related:`.
+      * Target open: the counterpart token is appended at the end of the
+        target's Index line, unless the same key already names that hash
+        there (case-insensitive). Close prints a Note.
+      * Target absent or archived: skipped, with a Note.
+      * Ambiguous prefix (matches several issues): loud error, exit 1,
+        nothing archived.
+      * Self-reference ignored; duplicate tokens write once.
+  * Write the bare hex form in a relationship value (e.g.
+    `dupe:aaaa1111`), not `dupe:hash:aaaa1111`. The embedded `hash:` form
+    is no longer hijacked (own hash = last candidate token, ADR-0002
+    amendment) but the bare value is the convention and the web UI
+    highlight is the same.
 
 ## How the hash is created
 
@@ -229,23 +229,23 @@ Every text file the tracker reads or writes is UTF-8, pinned explicitly
 never leaks into `todo.txt`). Line endings are preserved verbatim
 (`newline=''`: a CRLF worktree stays CRLF).
 
-- Non-ASCII titles/descriptions/comments are fine on py2 and py3:
-  they are stored as UTF-8 bytes. `add` with an em-dash or a snowman
-  in the title works, and the next `add` works too.
-- Reads are strict UTF-8 by default. A legacy file with invalid bytes
-  (e.g. written by an old version in cp1252) fails loudly with the
-  file name, byte offset, and the offending byte - and is left
-  untouched - instead of a raw traceback.
-- Opt-in tolerant mode repairs such files losslessly:
-  `TODO_TOLERANT_UTF8=1` reads undecodable bytes as literal `\xNN`
-  escapes, which round-trip back to the identical bytes on rewrite.
-  Turn it on, fix/transcode the bytes to UTF-8, then turn it off.
-- `show` descriptions/comments and the web UI are display-only and
-  never crash on stray bytes (undecodable bytes show as `\xNN`
-  escapes / replacement chars). Comments from stdin stay
-  byte-faithful as before.
-- Console output is UTF-8 with `\uXXXX` escapes for characters the
-  console cannot encode, so printing never crashes a cp1252 terminal.
+  * Non-ASCII titles/descriptions/comments are fine on py2 and py3:
+    they are stored as UTF-8 bytes. `add` with an em-dash or a snowman
+    in the title works, and the next `add` works too.
+  * Reads are strict UTF-8 by default. A legacy file with invalid bytes
+    (e.g. written by an old version in cp1252) fails loudly with the
+    file name, byte offset, and the offending byte - and is left
+    untouched - instead of a raw traceback.
+  * Opt-in tolerant mode repairs such files losslessly:
+    `TODO_TOLERANT_UTF8=1` reads undecodable bytes as literal `\xNN`
+    escapes, which round-trip back to the identical bytes on rewrite.
+    Turn it on, fix/transcode the bytes to UTF-8, then turn it off.
+  * `show` descriptions/comments and the web UI are display-only and
+    never crash on stray bytes (undecodable bytes show as `\xNN`
+    escapes / replacement chars). Comments from stdin stay
+    byte-faithful as before.
+  * Console output is UTF-8 with `\uXXXX` escapes for characters the
+    console cannot encode, so printing never crashes a cp1252 terminal.
 
 Python 2 note: on Windows, py2 `sys.argv` arrives as cp1252 bytes and
 characters outside cp1252 are already turned into `?` by the OS before
@@ -267,23 +267,23 @@ todo.py hash 7               # one line, by line number
 todo.py hash "some title"    # one line, by title substring
 ```
 
-- The minted token is **appended at the end of the line**
-  (`... some title hash:1a2b3c4d`), not inserted before the
-  `+project` / `@context` tags. Appending keeps the derived title
-  unchanged, so existing title-substring identifiers keep resolving.
-- Already-hashed lines are never touched, so `hash` is idempotent. When
-  there is nothing to mint it prints `nothing to mint` and does not
-  write the file at all.
-- Targeting an already-hashed line is an error (exit 1), as is an
-  ambiguous title match among Unhashed Lines.
-- Minted hashes are retried until unique across the hashes in
-  `todo.txt` and `done.txt` (10 tries), then the command fails loudly.
-  `add` and the close-time mint do the same.
-- `todo.txt` only: `done.txt` has no backfill yet. No `.issues/<hash>/`
-  directory is created - a repaired line stays title-only, and the
-  directory appears on the first comment or `edit`.
-- No `--dry-run`: `todo.txt` is versioned, so `git diff` is the
-  preview, and the command prints one line per minted entry.
+  * The minted token is **appended at the end of the line**
+    (`... some title hash:1a2b3c4d`), not inserted before the
+    `+project` / `@context` tags. Appending keeps the derived title
+    unchanged, so existing title-substring identifiers keep resolving.
+  * Already-hashed lines are never touched, so `hash` is idempotent. When
+    there is nothing to mint it prints `nothing to mint` and does not
+    write the file at all.
+  * Targeting an already-hashed line is an error (exit 1), as is an
+    ambiguous title match among Unhashed Lines.
+  * Minted hashes are retried until unique across the hashes in
+    `todo.txt` and `done.txt` (10 tries), then the command fails loudly.
+    `add` and the close-time mint do the same.
+  * `todo.txt` only: `done.txt` has no backfill yet. No `.issues/<hash>/`
+    directory is created - a repaired line stays title-only, and the
+    directory appears on the first comment or `edit`.
+  * No `--dry-run`: `todo.txt` is versioned, so `git diff` is the
+    preview, and the command prints one line per minted entry.
 
 ## Checking the store (`todo.py check`, ADR-0024)
 
@@ -299,11 +299,11 @@ todo.py check --dir path      # audit another store (--file works too)
 
 Exit codes:
 
-| Code | Meaning |
-| --- | --- |
-| `0` | clean, or only non-gating rows (`unhashed` alone) |
-| `1` | at least one gating finding |
-| `2` | `check`'s own error: missing store dir, `todo.txt` or `done.txt`, undecodable file, or a store path that is a directory |
+| Code | Meaning                                                                                                                 |
+| ---- | ----------------------------------------------------------------------------------------------------------------------- |
+| `0`  | clean, or only non-gating rows (`unhashed` alone)                                                                       |
+| `1`  | at least one gating finding                                                                                             |
+| `2`  | `check`'s own error: missing store dir, `todo.txt` or `done.txt`, undecodable file, or a store path that is a directory |
 
 Scope: Index lines only (`todo.txt` + `done.txt`). `issue.md` and
 comment files are never scanned. `.issues/` is optional: a missing
@@ -325,14 +325,14 @@ last-candidate ...` clause appears only when the old first-match rule
 and the new last-candidate rule disagree. Non-hex prose (`hash:XYZ`,
 `hash:<hex>`, a bare `hash:`) is ignored and is not a ref.
 
-| Code | Meaning | Gates exit 1? |
-| --- | --- | --- |
-| `unhashed` | non-blank Index line with no candidate hash token | no (row prints, exit 0) unless `--require-hash` |
-| `multi-hash` | more than one candidate hash token on a line; last wins, so the identity can flip | yes |
-| `duplicate-hash` | the same own hash on more than one line (across `todo.txt` + `done.txt`) | yes |
-| `embedded-hash` | a valid `hash:<hex>` glued inside a larger word (`dupe:hash:aaaa1111`); convert it to a Relationship Token (`related:aaaa1111`) or the bare hex form (`dupe:aaaa1111`) | yes |
-| `ghost-ref` | a Relationship Token (`related:` / `dupe:` / `duplicated-by:`) naming a hash that is on no Index line (a 4-8 hex prefix resolves against any line's own hash, ADR-0023) | yes |
-| `orphan-dir` | a `.issues/<name>/` directory whose name is no line's own hash | yes |
+| Code             | Meaning                                                                                                                                                                 | Gates exit 1?                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `unhashed`       | non-blank Index line with no candidate hash token                                                                                                                       | no (row prints, exit 0) unless `--require-hash` |
+| `multi-hash`     | more than one candidate hash token on a line; last wins, so the identity can flip                                                                                       | yes                                             |
+| `duplicate-hash` | the same own hash on more than one line (across `todo.txt` + `done.txt`)                                                                                                | yes                                             |
+| `embedded-hash`  | a valid `hash:<hex>` glued inside a larger word (`dupe:hash:aaaa1111`); convert it to a Relationship Token (`related:aaaa1111`) or the bare hex form (`dupe:aaaa1111`)  | yes                                             |
+| `ghost-ref`      | a Relationship Token (`related:` / `dupe:` / `duplicated-by:`) naming a hash that is on no Index line (a 4-8 hex prefix resolves against any line's own hash, ADR-0023) | yes                                             |
+| `orphan-dir`     | a `.issues/<name>/` directory whose name is no line's own hash                                                                                                          | yes                                             |
 
 An Orphan Directory has no line number; its row names the directory:
 
@@ -382,13 +382,13 @@ suppresses the launch:
 TODO_NO_EDITOR=1 todo.py edit 3   # Error: editor launch disabled by $TODO_NO_EDITOR
 ```
 
-- It suppresses **launching an editor**, nothing else: no process is
-  started, and `edit` fails loudly instead (exit 1, no silent success).
-- Any non-empty value suppresses; `0` and `false` do too (no value
-  parsing). Unset or empty leaves the launch enabled.
-- The check runs **before** any side effect: a refused `edit` creates no
-  `.issues/<hash>/` directory and no bootstrap `issue.md`.
-- Only `edit` reads it; no other command spawns an editor.
+  * It suppresses **launching an editor**, nothing else: no process is
+    started, and `edit` fails loudly instead (exit 1, no silent success).
+  * Any non-empty value suppresses; `0` and `false` do too (no value
+    parsing). Unset or empty leaves the launch enabled.
+  * The check runs **before** any side effect: a refused `edit` creates no
+    `.issues/<hash>/` directory and no bootstrap `issue.md`.
+  * Only `edit` reads it; no other command spawns an editor.
 
 ## Commenting from stdin
 
@@ -400,25 +400,25 @@ cat notes.md | todo.py comment hash:XXXXXXXX
 curl https://example.com/plot | todo.py comment hash:XXXXXXXX
 ```
 
-- The body is read as **raw bytes** and written as-is: no encoding
-  validation, no newline normalization, no added header. The comment
-  file is `.issues/<hash>/comments/<timestamp>.md` as usual. Works on
-  Python 2 and 3 alike (py2 reads the `file` stdin directly, py3 reads
-  `sys.stdin.buffer`).
-- **Empty stdin** is an error (exit 1, no comment file created).
-- **Any text argument plus piped stdin** is a loud error (exit 1, no
-  comment file created): give one or the other. A text argument with
-  stdin *redirected* from a file or `/dev/null` also counts as piped
-  (`todo.py comment <id> "text" < /dev/null` errors); scripts that
-  redirect stdin should use `todo.py comment <id> "text"` under a
-  shell with no stdin redirect, or pass the body via stdin with `-`.
-- A literal `-` comment body is **not expressible** (accepted
-  limitation; use a longer wording or edit the file directly).
-- `comment` takes **exactly one** text argument. Shell word-splitting
-  (e.g. ``todo.py comment <id> `cat f` `` with a multi-word file) is a
-  loud error naming the problem, not an argparse usage dump; quote the
-  text or pipe it via `-`.
-- `comment` is the only command with stdin support.
+  * The body is read as **raw bytes** and written as-is: no encoding
+    validation, no newline normalization, no added header. The comment
+    file is `.issues/<hash>/comments/<timestamp>.md` as usual. Works on
+    Python 2 and 3 alike (py2 reads the `file` stdin directly, py3 reads
+    `sys.stdin.buffer`).
+  * **Empty stdin** is an error (exit 1, no comment file created).
+  * **Any text argument plus piped stdin** is a loud error (exit 1, no
+    comment file created): give one or the other. A text argument with
+    stdin *redirected* from a file or `/dev/null` also counts as piped
+    (`todo.py comment <id> "text" < /dev/null` errors); scripts that
+    redirect stdin should use `todo.py comment <id> "text"` under a
+    shell with no stdin redirect, or pass the body via stdin with `-`.
+  * A literal `-` comment body is **not expressible** (accepted
+    limitation; use a longer wording or edit the file directly).
+  * `comment` takes **exactly one** text argument. Shell word-splitting
+    (e.g. ``todo.py comment <id> `cat f` `` with a multi-word file) is a
+    loud error naming the problem, not an argparse usage dump; quote the
+    text or pipe it via `-`.
+  * `comment` is the only command with stdin support.
 
 ## Store location (`--dir` / `--file`, ADR-0017)
 
@@ -515,12 +515,12 @@ indented item with no parent above it is treated as top-level
 
 Content attribution:
 
-| Content | Where it goes |
-| --- | --- |
-| Before the first item | first item's `issue.md` |
-| Between item A's subtree and item B | B's `issue.md` (preceding content) |
-| Inside an item's subtree | that item's `issue.md` (nested block) |
-| After the last item's subtree | last item's `issue.md`, under `## Notes` |
+| Content                             | Where it goes                            |
+| ----------------------------------- | ---------------------------------------- |
+| Before the first item               | first item's `issue.md`                  |
+| Between item A's subtree and item B | B's `issue.md` (preceding content)       |
+| Inside an item's subtree            | that item's `issue.md` (nested block)    |
+| After the last item's subtree       | last item's `issue.md`, under `## Notes` |
 
 An item's subtree includes its **continuation lines**: any non-checkbox
 line indented deeper than the item itself (typically a `-> Done (date):
@@ -556,24 +556,24 @@ identifier can only match the truncated text; `hash:<hex>` always
 resolves. The full title is preserved in `issue.md` (after the verbatim
 block).
 
-- Index lines append in file order (ADR-0004) and look exactly like
-  `add`'s: `[priority?] [today] [title] hash:<h>`.
-- **Deterministic hashes** (ADR-0006 amendment 2026-11-08c): the hash
-  is `sha256(<truncated title>)` - title only, no timestamp - so
-  re-importing after a cleanup (`git checkout`) reproduces identical
-  hashes. Consequence: importing a title that is already in the tracker
-  fails loudly ("already in the tracker as hash:<hex>") instead of
-  silently minting a different hash; remove the old issue or rename the
-  item. Duplicates within one file get a deterministic `#N` retry
-  suffix. `todo.py add` / `hash` / close remain timestamp-based.
-- No dedup against existing Issues (same as `add`).
-- `--dry-run` prints one line per issue (`would create (open) line N:`
-  / `would create (closed) -> done.txt:`) plus the `issue.md` paths it
-  would write.
-- Failures are loud (exit 1): missing file, zero checklist items, plain
-  `--flatten`.
-- An empty checkbox (`- [ ]` with no text) is skipped with a warning;
-  its children, if any, are **promoted** to top-level Issues.
+  * Index lines append in file order (ADR-0004) and look exactly like
+    `add`'s: `[priority?] [today] [title] hash:<h>`.
+  * **Deterministic hashes** (ADR-0006 amendment 2026-11-08c): the hash
+    is `sha256(<truncated title>)` - title only, no timestamp - so
+    re-importing after a cleanup (`git checkout`) reproduces identical
+    hashes. Consequence: importing a title that is already in the tracker
+    fails loudly ("already in the tracker as hash:<hex>") instead of
+    silently minting a different hash; remove the old issue or rename the
+    item. Duplicates within one file get a deterministic `#N` retry
+    suffix. `todo.py add` / `hash` / close remain timestamp-based.
+  * No dedup against existing Issues (same as `add`).
+  * `--dry-run` prints one line per issue (`would create (open) line N:`
+    / `would create (closed) -> done.txt:`) plus the `issue.md` paths it
+    would write.
+  * Failures are loud (exit 1): missing file, zero checklist items, plain
+    `--flatten`.
+  * An empty checkbox (`- [ ]` with no text) is skipped with a warning;
+    its children, if any, are **promoted** to top-level Issues.
 
 ## Web UI
 
@@ -593,15 +593,15 @@ Routes: `/` (open issues, plus done.txt under a collapsed section),
 `todo_webui.make_app(store=..., todo_module=..., assets=...)`
 returns a WSGI callable to mount inside a host server:
 
-- `store`: `None` (resolve `TODO_TRACKER_DIR`/`TODO_FILE` then cwd
-  defaults at `make_app()` time), a `todo.Store` object (used as given),
-  a directory path, or `{'dir': ..., 'file': ...}`. Fixed for the app's
-  lifetime; there are no module globals to pin or restore (ADR-0021).
-- `todo_module`: the `todo` module object to read through (default: the
-  imported module).
-- `assets`: `'full'` (default: markdown-it + highlight.js + `webui.js`)
-  or `'bootstrap'` (`webui.js` only, for hosts that do not serve the
-  vendored libraries; sorting/copy still work, markdown/highlight no-op).
+  * `store`: `None` (resolve `TODO_TRACKER_DIR`/`TODO_FILE` then cwd
+    defaults at `make_app()` time), a `todo.Store` object (used as given),
+    a directory path, or `{'dir': ..., 'file': ...}`. Fixed for the app's
+    lifetime; there are no module globals to pin or restore (ADR-0021).
+  * `todo_module`: the `todo` module object to read through (default: the
+    imported module).
+  * `assets`: `'full'` (default: markdown-it + highlight.js + `webui.js`)
+    or `'bootstrap'` (`webui.js` only, for hosts that do not serve the
+    vendored libraries; sorting/copy still work, markdown/highlight no-op).
 
 There is no `lock` parameter: the store globals it guarded are gone.
 Resolver errors are caught as `todo.TodoError` and returned as 404; the
@@ -672,12 +672,12 @@ style is deferred (tracker issue hash:919d1a63).
 
 ### Where to record what
 
-| Record | Question it answers | Lifetime |
-|---|---|---|
-| ADR (`docs/adr/NNNN-*.md`) | What did we **decide** and why - for the whole repo, hard to reverse | Permanent, repo-wide |
-| issue.md `Progress (<date>):` | What did we **do** and find - for this one issue | Issue-scoped; closed with the issue |
-| issue.md `Recommendations (<date>):` | What did we **suggest** - for this one issue, not yet decided | Issue-scoped; may become an ADR or a decision |
-| issue.md `Closed (<date>):` | Why the issue was **closed** (fixed / not-a-bug / deferred / duplicate) | Issue-scoped; closed with the issue |
+| Record                               | Question it answers                                                     | Lifetime                                      |
+| ------------------------------------ | ----------------------------------------------------------------------- | --------------------------------------------- |
+| ADR (`docs/adr/NNNN-*.md`)           | What did we **decide** and why - for the whole repo, hard to reverse    | Permanent, repo-wide                          |
+| issue.md `Progress (<date>):`        | What did we **do** and find - for this one issue                        | Issue-scoped; closed with the issue           |
+| issue.md `Recommendations (<date>):` | What did we **suggest** - for this one issue, not yet decided           | Issue-scoped; may become an ADR or a decision |
+| issue.md `Closed (<date>):`          | Why the issue was **closed** (fixed / not-a-bug / deferred / duplicate) | Issue-scoped; closed with the issue           |
 
 The relationship: an issue.md `Recommendations` note is a **candidate
 ADR** - if a recommendation gets adopted repo-wide, it should be
