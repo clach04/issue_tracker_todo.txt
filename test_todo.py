@@ -2542,5 +2542,260 @@ class TestEncoding(StoreTestCase):
         return err
 
 
+
+# ----------------------------------------------------------------------
+# ADR-0024: read-only `check` subcommand (hash:cc877501)
+# ----------------------------------------------------------------------
+
+class TestCheck(StoreTestCase):
+
+    def setUp(self):
+        StoreTestCase.setUp(self)
+        self._old_out, self._old_err = sys.stdout, sys.stderr
+        self._old_argv = sys.argv
+
+    def tearDown(self):
+        sys.argv = self._old_argv
+        sys.stdout, sys.stderr = self._old_out, self._old_err
+        StoreTestCase.tearDown(self)
+
+    def _run(self, argv):
+        sys.argv = ['todo.py'] + argv
+        sys.stdout, sys.stderr = _capture_stdout(), _capture_stderr()
+        try:
+            try:
+                todo.main()
+            except SystemExit as e:
+                code = e.code
+            else:
+                code = None
+            return (0 if code is None else code), \
+                sys.stdout.getvalue(), sys.stderr.getvalue()
+        finally:
+            sys.stdout, sys.stderr = self._old_out, self._old_err
+
+    def _write(self, name, text):
+        with io.open(os.path.join(self.test_dir, name), 'w',
+                     encoding='utf-8', newline='') as f:
+            f.write(text)
+
+    def _clean_store(self):
+        self._write('todo.txt', '(A) 2026-01-01 an issue hash:aaaa1111\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 closed hash:bbbb2222\n')
+
+    def test_clean_store_exits_0_with_summary(self):
+        self._clean_store()
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('check: clean (todo.txt 1 lines, done.txt 1 lines)', out)
+        self.assertEqual(out.splitlines()[-1],
+                         'check: clean (todo.txt 1 lines, done.txt 1 lines)')
+
+    def test_read_only_never_creates_or_rewrites(self):
+        # Missing .issues/ must stay missing; file mtimes must not change.
+        self._clean_store()
+        todo_before = os.stat(os.path.join(self.test_dir, 'todo.txt')).st_mtime
+        done_before = os.stat(os.path.join(self.test_dir, 'done.txt')).st_mtime
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(os.path.join(self.test_dir, '.issues')),
+                         'check must not create .issues/')
+        self.assertEqual(
+            os.stat(os.path.join(self.test_dir, 'todo.txt')).st_mtime, todo_before)
+        self.assertEqual(
+            os.stat(os.path.join(self.test_dir, 'done.txt')).st_mtime, done_before)
+
+    def test_missing_store_dir_exits_2_and_creates_nothing(self):
+        missing = os.path.join(self.test_dir, 'nope')
+        code, out, err = self._run(['check', '--dir', missing])
+        self.assertEqual(code, 2, 'expected exit 2, got {} (err: {!r})'.format(code, err))
+        self.assertIn('todo.txt not found', err)
+        self.assertFalse(os.path.exists(missing), 'check must not create the store dir')
+
+    def test_missing_done_txt_exits_2(self):
+        self._write('todo.txt', '(A) 2026-01-01 an issue hash:aaaa1111\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 2, err)
+        self.assertIn('done.txt not found', err)
+
+    def test_store_path_that_is_a_directory_exits_2(self):
+        self._clean_store()
+        os.mkdir(os.path.join(self.test_dir, 'todo.txt.d'))
+        code, out, err = self._run(
+            ['check', '--file', os.path.join(self.test_dir, 'todo.txt.d')])
+        self.assertEqual(code, 2, err)
+        self.assertIn('not a file', err)
+
+    def test_undecodable_index_exits_2(self):
+        self._clean_store()
+        with open(os.path.join(self.test_dir, 'todo.txt'), 'ab') as f:
+            f.write(b'\xff\xfe bad bytes\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 2, err)
+        self.assertIn('not valid UTF-8', err)
+
+    def test_unhashed_line_prints_row_but_exits_0(self):
+        self._write('todo.txt', '(A) 2026-01-01 hand written line\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('todo.txt:1: unhashed: own hash none', out)
+        self.assertIn('check: 0 problem row(s), 1 finding(s)', out)
+
+    def test_require_hash_makes_unhashed_gate(self):
+        self._write('todo.txt', '(A) 2026-01-01 hand written line\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check', '--require-hash'])
+        self.assertEqual(code, 1, err)
+        self.assertIn('check: 1 problem row(s), 1 finding(s)', out)
+
+    def test_multi_hash_row_lists_all_refs_with_flags(self):
+        self._write('todo.txt',
+                    '(A) 2026-01-01 quote hash:deadbeef, then own hash:0909170c\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        row = [l for l in out.splitlines() if l.startswith('todo.txt:1:')][0]
+        self.assertIn('multi-hash', row)
+        self.assertIn('hash:deadbeef (candidate)', row)
+        self.assertIn('hash:0909170c (candidate, own)', row)
+        self.assertIn('old first-match deadbeef -> last-candidate 0909170c', row)
+
+    def test_embedded_hash_is_a_finding(self):
+        self._write('todo.txt', '(A) 2026-01-01 dupe:hash:aaaa1111 hash:bbbb2222\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        row = [l for l in out.splitlines() if l.startswith('todo.txt:1:')][0]
+        self.assertIn('embedded-hash', row)
+        self.assertIn('hash:aaaa1111 (embedded)', row)
+        self.assertIn('hash:bbbb2222 (candidate, own)', row)
+
+    def test_duplicate_hash_across_files_is_a_finding(self):
+        self._write('todo.txt', '(A) 2026-01-01 one hash:aaaa1111\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 two hash:aaaa1111\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        self.assertIn('todo.txt:1: duplicate-hash:', out)
+        self.assertIn('done.txt:1: duplicate-hash:', out)
+
+    def test_ghost_ref_is_a_finding(self):
+        self._write('todo.txt', '(A) 2026-01-01 link related:9999aaaa hash:aaaa1111\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        row = [l for l in out.splitlines() if l.startswith('todo.txt:1:')][0]
+        self.assertIn('ghost-ref', row)
+
+    def test_relationship_token_short_prefix_resolves(self):
+        # ADR-0023 accepts a 4-8 hex prefix on read: a 4-hex target that
+        # prefixes a line own hash is not a ghost-ref.
+        self._write('todo.txt',
+                    '(A) 2026-01-01 link related:bbbb hash:aaaa1111\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 target hash:bbbb2222\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('ghost-ref', out)
+
+    def test_resolvable_relationship_token_is_not_a_finding(self):
+        self._write('todo.txt',
+                    '(A) 2026-01-01 link related:bbbb2222 hash:aaaa1111\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 target hash:bbbb2222\n')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('ghost-ref', out)
+
+    def test_orphan_dir_row_shape_and_order(self):
+        self._clean_store()
+        os.makedirs(os.path.join(self.test_dir, '.issues', 'deadbeef'))
+        os.makedirs(os.path.join(self.test_dir, '.issues', 'aaaa1111'))
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        lines = out.splitlines()
+        self.assertIn('.issues/deadbeef: orphan-dir: no line in todo.txt or done.txt',
+                      lines)
+        self.assertFalse(any('aaaa1111' in l for l in lines),
+                         'a dir matching a line own hash is not an orphan')
+        self.assertIn('check: 1 problem row(s), 1 finding(s) (todo.txt 1 lines, done.txt 1 lines)',
+                      lines[-1])
+
+    def test_row_order_is_todo_then_done_then_orphans(self):
+        self._write('todo.txt', '(A) one hash:aaaa1111\n(B) two hash:cccc1111 hash:dddd2222\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 three hash:aaaa1111\n')
+        os.makedirs(os.path.join(self.test_dir, '.issues', 'ffff9999'))
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        prefixes = [l.split(':')[0] for l in out.splitlines()[:-1]]
+        self.assertEqual(prefixes, ['todo.txt', 'todo.txt', 'done.txt', '.issues/ffff9999'])
+
+    def test_combined_codes_on_one_row(self):
+        self._write('todo.txt',
+                    '(A) 2026-01-01 dupe:hash:aaaa1111 and hash:bbbb2222 hash:cccc3333\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        rows = [l for l in out.splitlines() if l.startswith('todo.txt:')]
+        self.assertEqual(len(rows), 1, 'one row per problem line, codes combined')
+        self.assertIn('multi-hash', rows[0])
+        self.assertIn('embedded-hash', rows[0])
+
+    def test_non_hex_prose_is_ignored(self):
+        self._write('todo.txt',
+                    '(A) 2026-01-01 quote `hash:XYZ` and hash:<hex> hash:aaaa1111\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('check: clean', out)
+
+    def test_store_flags_apply(self):
+        store = os.path.join(self.test_dir, 'alt')
+        os.makedirs(store)
+        with io.open(os.path.join(store, 'todo.txt'), 'w', encoding='utf-8') as f:
+            f.write('(A) 2026-01-01 alt issue hash:aaaa1111\n')
+        with io.open(os.path.join(store, 'done.txt'), 'w', encoding='utf-8') as f:
+            f.write('')
+        code, out, err = self._run(['check', '--dir', store])
+        self.assertEqual(code, 0, err)
+        self.assertIn('check: clean (todo.txt 1 lines, done.txt 0 lines)', out)
+
+    def test_all_codes_are_in_the_adr_list(self):
+        self._write('todo.txt',
+                    '(A) 2026-01-01 dupe:hash:aaaa1111 hash:bbbb2222 hash:cccc3333\n'
+                    '(B) hand line\n')
+        self._write('done.txt', 'x 2026-01-02 2026-01-01 t hash:bbbb2222\n')
+        os.makedirs(os.path.join(self.test_dir, '.issues', 'ffff9999'))
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 1, err)
+        seen = set()
+        for line in out.splitlines():
+            parts = line.split(': ', 2)
+            if len(parts) >= 3 and parts[1] and not line.startswith('check:'):
+                for c in parts[1].split(', '):
+                    seen.add(c)
+        self.assertTrue(seen, 'expected at least one finding code')
+        for c in seen:
+            self.assertIn(c, todo.CHECK_CODES,
+                          'code {!r} is not in CHECK_CODES'.format(c))
+
+    def test_todoerror_exit_code_default_is_1(self):
+        e = todo.TodoError('Error: boom')
+        self.assertEqual(e.exit_code, 1)
+        e2 = todo.TodoError('Error: boom', exit_code=2)
+        self.assertEqual(e2.exit_code, 2)
+
+    def test_cmd_check_returns_exit_code(self):
+        self._clean_store()
+        args = _ns(verbose=False, require_hash=False, dir=None, file=None)
+        out, err = _capture_stdout(), _capture_stderr()
+        code = todo.cmd_check(args, self.store, out=out, err=err)
+        self.assertEqual(code, 0, err.getvalue())
+
+    def test_blank_lines_are_counted_but_skipped(self):
+        self._write('todo.txt', '(A) 2026-01-01 ok hash:aaaa1111\n\n')
+        self._write('done.txt', '')
+        code, out, err = self._run(['check'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('(todo.txt 2 lines, done.txt 0 lines)', out)
+
 if __name__ == '__main__':
     unittest.main()

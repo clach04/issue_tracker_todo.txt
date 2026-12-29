@@ -75,3 +75,11 @@ _Avoid_: Duplicate ticket, copy, child
 **Back-reference**:
 The counterpart Relationship Token `close` adds to the other Issue's Index line (`dupe:` <-> `duplicated-by:`, `related:` <-> `related:`).
 _Avoid_: Reverse link, auto-link
+
+**Orphan Directory**:
+A Details Directory whose name is not the own hash of any Index line in the Index or the Archive.
+_Avoid_: Stray dir, unused folder, dead dir
+
+**Finding**:
+One integrity problem `check` reports about the store: an Index line problem (Unhashed Line, multi-hash, duplicate hash, embedded hash) or a store-level problem (Orphan Directory, Relationship Token naming no line). Not every Finding fails the command: `unhashed` alone exits 0 unless `--require-hash` is given.
+_Avoid_: Error, warning, lint

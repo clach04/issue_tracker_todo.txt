@@ -539,19 +539,25 @@ def mint_hash_unique(title, taken):
     _fail("could not mint a unique hash for {!r} after {} attempts".format(title, MINT_ATTEMPTS))
 
 class TodoError(Exception):
-    """A user-facing command failure (ADR-0022).
+    """A user-facing command failure (ADR-0022, ADR-0024).
 
     Carries the complete stderr line(s), already prefixed (e.g. 'Error: ').
     cmd_* raise it instead of printing to stderr and calling sys.exit(1):
-    in-process callers catch it; main() prints .msg to stderr and exits 1,
-    which keeps the CLI output byte-identical.
+    in-process callers catch it; main() prints .msg to stderr and exits
+    with .exit_code (default 1), which keeps the CLI output byte-identical.
+    `check` raises with exit_code=2 for its own errors (ADR-0024).
     """
-    def __init__(self, msg):
+    def __init__(self, msg, exit_code=1):
         Exception.__init__(self, msg)
         self.msg = msg
+        self.exit_code = exit_code
 
 def _fail(msg):
     raise TodoError("Error: {}".format(msg))
+
+def _fail_exit2(msg):
+    # check's own errors (ADR-0024): exit 2, distinct from findings (1).
+    raise TodoError("Error: {}".format(msg), exit_code=2)
 
 def _trace(args, msg, err=None):
     # Trace-level output for major steps; only under --verbose.
@@ -1278,6 +1284,219 @@ def cmd_hash(args, store=None, out=None, err=None):
         _print_encoded("line {}: hash:{} <- {}".format(n, new_hash, title), stream=out)
     _print_encoded("Minted {} hash(es) in {}".format(len(minted), store.todo_path), stream=out)
 
+# ---------------------------------------------------------------------------
+# Check: read-only hash/store integrity audit (ADR-0024, hash:cc877501)
+#
+# Never writes: no ensure_environment(), no mints, no dir creation.
+# Exit 0 clean, 1 findings, 2 own errors (missing store dir / todo.txt /
+# done.txt, undecodable file). Scope is Index lines only (todo.txt +
+# done.txt); issue.md and comments are never scanned.
+# ---------------------------------------------------------------------------
+
+# Relationship token (ADR-0023): standalone key:<hex> word, 4-8 hex.
+RELATIONSHIP_TOKEN_RE = re.compile(
+    r'''^(?:related|dupe|duplicated-by):([0-9a-fA-F]{4,8})$''')
+
+# Finding codes (ADR-0024). Order here is the order codes are printed in
+# a row when one line has several findings.
+CHECK_CODES = ('unhashed', 'multi-hash', 'duplicate-hash', 'embedded-hash',
+               'ghost-ref', 'orphan-dir')
+
+# Only `unhashed` does not gate exit 1 by default (--require-hash makes
+# it gate). Every other code is a finding (exit 1).
+CHECK_INFO_CODES = ('unhashed',)
+
+
+def _check_require_existing(path, label):
+    """Fail exit 2 when a required store file/dir is missing (ADR-0024)."""
+    if not os.path.exists(path):
+        _fail_exit2("{} not found: {}".format(label, path))
+    if not os.path.isfile(path):
+        _fail_exit2("{} is not a file: {}".format(label, path))
+
+
+def _check_read_index_lines(path, label):
+    """Read an Index file strictly (ADR-0019); decode errors exit 2."""
+    _check_require_existing(path, label)
+    try:
+        raw = _read_bytes(path)
+    except (IOError, OSError) as e:
+        _fail_exit2("cannot read {} {}: {}".format(label, path, e))
+    if _tolerant():
+        text = _tolerant_decode(raw)
+    else:
+        try:
+            text = raw.decode(ENCODING)
+        except UnicodeDecodeError as e:
+            _fail_exit2(_decode_error_context(path, raw, e))
+    if not text:
+        return []
+    parts = text.split('\n')
+    lines = ["{}\n".format(p) for p in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def _check_refs(line):
+    """All hash:<hex> literals on a line, classified (ADR-0024).
+
+    Returns a list of (raw_ref, kind) in order, where kind is
+    'candidate', 'candidate, own' or 'embedded'. The own hash is the
+    LAST candidate token (ADR-0002 amendment); the earlier candidate
+    refs are 'candidate'. Kind strings starting with 'candidate' count
+    as candidate tokens (multi-hash test).
+    """
+    spans = []
+    for m in HASH_IN_LINE_RE.finditer(line):
+        start = m.start()
+        while start > 0 and not line[start - 1].isspace():
+            start -= 1
+        end = m.end()
+        while end < len(line) and not line[end].isspace():
+            end += 1
+        spans.append((m.group(0), line[start:end]))
+    candidate_indexes = [i for i, (_raw, word) in enumerate(spans)
+                         if HASH_TOKEN_WORD_RE.match(word)]
+    own_index = candidate_indexes[-1] if candidate_indexes else None
+    refs = []
+    for i, (raw_ref, word) in enumerate(spans):
+        if i == own_index:
+            refs.append((raw_ref, 'candidate, own'))
+        elif HASH_TOKEN_WORD_RE.match(word):
+            refs.append((raw_ref, 'candidate'))
+        else:
+            refs.append((raw_ref, 'embedded'))
+    return refs
+
+
+def _check_target_resolves(token_hex, all_own_hashes):
+    """True when a Relationship Token value names a line (ADR-0002/0023).
+
+    ADR-0023 accepts a 4-8 hex prefix on read, so a target resolves when
+    it is a case-insensitive prefix of some line's own hash.
+    """
+    target = token_hex.lower()
+    for own in all_own_hashes:
+        if own.startswith(target):
+            return True
+    return False
+
+
+def _check_line_codes(line, own_hash, seen_own, all_own_hashes):
+    """Return the finding codes for one non-blank Index line (ADR-0024)."""
+    refs = _check_refs(line)
+    codes = []
+    if own_hash is None:
+        codes.append('unhashed')
+    candidate_refs = [r for r, k in refs if k.startswith('candidate')]
+    if len(candidate_refs) > 1:
+        codes.append('multi-hash')
+    if own_hash is not None and seen_own.get(own_hash.lower(), 0) > 1:
+        codes.append('duplicate-hash')
+    if any(k == 'embedded' for _r, k in refs):
+        codes.append('embedded-hash')
+    for w in line.split():
+        m = RELATIONSHIP_TOKEN_RE.match(w)
+        if m and not _check_target_resolves(m.group(1), all_own_hashes):
+            codes.append('ghost-ref')
+            break
+    return codes
+
+
+def _check_row_detail(line, own_hash, old_hash):
+    """Build the detail text after `file:line: <codes>: ` (ADR-0024)."""
+    refs = _check_refs(line)
+    parts = ["own hash {}".format(own_hash if own_hash is not None else 'none')]
+    if refs:
+        parts.append("refs: " + ", ".join(
+            "{} ({})".format(raw_ref, kind) for raw_ref, kind in refs))
+    if old_hash != own_hash:
+        parts.append("old first-match {} -> last-candidate {}".format(
+            old_hash if old_hash is not None else 'none',
+            own_hash if own_hash is not None else 'none'))
+    return "; ".join(parts)
+
+
+def cmd_check(args, store=None, out=None, err=None):
+    """Read-only integrity audit (ADR-0024). Returns the exit code.
+
+    0 clean (or only non-gating rows: `unhashed`), 1 findings, and its
+    own errors raise TodoError(exit_code=2). Never writes: no
+    ensure_environment(), no mints, no dir creation.
+    """
+    store = _get_store(store)
+    out, err = _resolve_streams(out, err)
+    _check_require_existing(store.todo_path, 'todo.txt')
+    _check_require_existing(store.done_path, 'done.txt')
+
+    # Pass 1: read both Index files and count own hashes, so duplicate-hash
+    # and ghost-ref can be decided before any row is emitted.
+    file_lines = []
+    seen_own = {}
+    all_own_hashes = set()
+    for path, label in ((store.todo_path, 'todo.txt'),
+                        (store.done_path, 'done.txt')):
+        lines = _check_read_index_lines(path, label)
+        file_lines.append((label, lines))
+        for raw in lines:
+            h = _hash_of_line(raw.strip())
+            if h:
+                key = h.lower()
+                seen_own[key] = seen_own.get(key, 0) + 1
+                all_own_hashes.add(key)
+
+    # Pass 2: classify each non-blank Index line, in file order.
+    rows = []
+    for label, lines in file_lines:
+        for n, raw in enumerate(lines, 1):
+            line = raw.rstrip('\r\n')
+            if not line.strip():
+                continue
+            own_hash = _hash_of_line(line.strip())
+            old_m = HASH_IN_LINE_RE.search(line)
+            old_hash = old_m.group(1) if old_m else None
+            codes = _check_line_codes(line, own_hash, seen_own, all_own_hashes)
+            if codes:
+                rows.append((label, n, codes,
+                             _check_row_detail(line, own_hash, old_hash)))
+
+    # Orphan dirs: .issues/<name>/ whose name is no line's own hash.
+    orphan_dirs = []
+    if os.path.isdir(store.issues_dir):
+        for name in sorted(os.listdir(store.issues_dir)):
+            if not os.path.isdir(os.path.join(store.issues_dir, name)):
+                continue
+            if name.lower() not in all_own_hashes:
+                orphan_dirs.append(name)
+
+    require_hash = bool(getattr(args, 'require_hash', False))
+    problem_rows = 0
+    finding_count = 0
+    for label, n, codes, detail in rows:
+        if require_hash or any(c not in CHECK_INFO_CODES for c in codes):
+            problem_rows += 1
+        finding_count += len(codes)
+        _print_encoded("{}:{}: {}: {}".format(label, n, ', '.join(codes), detail),
+                       stream=out)
+    for name in orphan_dirs:
+        problem_rows += 1
+        finding_count += 1
+        _print_encoded(
+            ".issues/{}: orphan-dir: no line in todo.txt or done.txt".format(name),
+            stream=out)
+
+    n_todo = len(file_lines[0][1])
+    n_done = len(file_lines[1][1])
+    counts = "(todo.txt {} lines, done.txt {} lines)".format(n_todo, n_done)
+    if finding_count == 0:
+        _print_encoded("check: clean {}".format(counts), stream=out)
+        return 0
+    _print_encoded("check: {} problem row(s), {} finding(s) {}".format(
+        problem_rows, finding_count, counts), stream=out)
+    return 1 if problem_rows > 0 else 0
+
+
 def _which(program):
     # shutil.which is Python 3 only; minimal stdlib equivalent for py2/3.
     path_env = os.environ.get('PATH', '')
@@ -1408,6 +1627,13 @@ def main():
     parser_hash.add_argument('identifier', nargs='?', default=None,
                              help='Optional: line number or title substring; omit for every Unhashed Line')
 
+    # check (read-only hash/store integrity audit; ADR-0024)
+    parser_check = subparsers.add_parser('check', parents=[common],
+                                         help='Read-only audit of hashes and .issues/ dirs (exit 0 clean, 1 findings, 2 errors)')
+    parser_check.add_argument('--require-hash', dest='require_hash',
+                              action='store_true', default=False,
+                              help='Make an unhashed line a finding (exit 1) instead of an info row')
+
     # 'help' is not a subcommand: behave as if --help had been issued
     # (hash:eb1deb21). Intercepted before parse_args so 'todo.py help'
     # prints the same help as 'todo.py --help', and 'todo.py help <cmd>'
@@ -1464,11 +1690,15 @@ def main():
             cmd_edit(args, store)
         elif args.command == 'hash':
             cmd_hash(args, store)
+        elif args.command == 'check':
+            code = cmd_check(args, store)
+            if code:
+                sys.exit(code)
         else:
             parser.print_help()
     except TodoError as e:
         _print_encoded(e.msg, stream=sys.stderr)
-        sys.exit(1)
+        sys.exit(e.exit_code)
 
 if __name__ == '__main__':
     main()

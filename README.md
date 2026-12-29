@@ -214,11 +214,10 @@ Consequences:
     never a substring. `close` archives only the line whose own hash
     matches. A line with two candidate tokens uses the last one, so
     quote other hashes as `hash:<hex>` or bare hex, not as a second
-    token. Upgrade note: after upgrading, run the old-vs-new scan over
-    `todo.txt` + `done.txt` before relying on the new rule. The scan
-    script is in the issue body of hash:cc877501 (`.issues/cc877501/
-    issue.md`, "Gap found 2026-12-27"); a `todo.py check` subcommand is
-    filed as hash:cc877501 and not implemented yet.
+    token. Upgrade note: after upgrading, run `todo.py check` over
+    `todo.txt` + `done.txt` before relying on the new rule; a line whose
+    old first-match hash differs from its new last-candidate hash is
+    flagged `multi-hash` (see "Checking the store" below).
   * Hashes are not reproducible (local clock, microsecond resolution)
     and nothing re-derives them: the `hash:` token in the Index, or in
     `done.txt` after closing, is the only record.
@@ -285,6 +284,93 @@ todo.py hash "some title"    # one line, by title substring
   directory appears on the first comment or `edit`.
 - No `--dry-run`: `todo.txt` is versioned, so `git diff` is the
   preview, and the command prints one line per minted entry.
+
+## Checking the store (`todo.py check`, ADR-0024)
+
+`todo.py check` is a **read-only** audit of the store. It never writes,
+mints, or creates a directory; it only reports. Use it as a CI gate or
+as the pre-upgrade scan for the own-hash rule (ADR-0002).
+
+```text
+todo.py check                 # audit the store in the current directory
+todo.py check --require-hash  # also fail on Unhashed Lines
+todo.py check --dir path      # audit another store (--file works too)
+```
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | clean, or only non-gating rows (`unhashed` alone) |
+| `1` | at least one gating finding |
+| `2` | `check`'s own error: missing store dir, `todo.txt` or `done.txt`, undecodable file, or a store path that is a directory |
+
+Scope: Index lines only (`todo.txt` + `done.txt`). `issue.md` and
+comment files are never scanned. `.issues/` is optional: a missing
+directory means zero directories to check, not an error.
+
+### Finding codes
+
+Each problem line prints one row:
+
+```text
+file:line: code[, code...]: own hash <hex>; refs: <all refs in order>; old first-match <x> -> last-candidate <y>
+```
+
+`refs:` lists every `hash:<hex>` literal on the line in order, each
+flagged `(candidate)`, `(candidate, own)` (the last candidate token,
+the line's own hash) or `(embedded)` (a `hash:<hex>` glued inside a
+larger word, e.g. `dupe:hash:aaaa1111`). The `old first-match ... ->
+last-candidate ...` clause appears only when the old first-match rule
+and the new last-candidate rule disagree. Non-hex prose (`hash:XYZ`,
+`hash:<hex>`, a bare `hash:`) is ignored and is not a ref.
+
+| Code | Meaning | Gates exit 1? |
+| --- | --- | --- |
+| `unhashed` | non-blank Index line with no candidate hash token | no (row prints, exit 0) unless `--require-hash` |
+| `multi-hash` | more than one candidate hash token on a line; last wins, so the identity can flip | yes |
+| `duplicate-hash` | the same own hash on more than one line (across `todo.txt` + `done.txt`) | yes |
+| `embedded-hash` | a valid `hash:<hex>` glued inside a larger word (`dupe:hash:aaaa1111`); convert it to a Relationship Token (`related:aaaa1111`) or the bare hex form (`dupe:aaaa1111`) | yes |
+| `ghost-ref` | a Relationship Token (`related:` / `dupe:` / `duplicated-by:`) naming a hash that is on no Index line (a 4-8 hex prefix resolves against any line's own hash, ADR-0023) | yes |
+| `orphan-dir` | a `.issues/<name>/` directory whose name is no line's own hash | yes |
+
+An Orphan Directory has no line number; its row names the directory:
+
+```text
+.issues/deadbeef: orphan-dir: no line in todo.txt or done.txt
+```
+
+An Index line without a `.issues/<hash>/` directory is **not** a
+finding: a title-only issue legitimately has no Details Directory.
+
+Row order: `todo.txt` by line number, `done.txt` by line number, then
+orphan directories sorted by name. Rows and the closing summary go to
+stdout; exit-2 errors go to stderr. One row per problem line, all its
+codes combined (e.g. `done.txt:41: multi-hash: ...`).
+
+Summary line (always last):
+
+```text
+check: clean (todo.txt N lines, done.txt M lines)
+check: K problem row(s), F finding(s) (todo.txt N lines, done.txt M lines)
+```
+
+`K` is the number of problem rows (problem lines + orphan dirs); `F`
+is the number of codes across all rows. Line counts include blank
+lines.
+
+### Example
+
+A line quoting an old hash before its own hash (the `multi-hash`
+upgrade diff):
+
+```text
+todo.txt:1: multi-hash: own hash 0909170c; refs: hash:deadbeef (candidate), hash:0909170c (candidate, own); old first-match deadbeef -> last-candidate 0909170c
+check: 1 problem row(s), 1 finding(s) (todo.txt 1 lines, done.txt 0 lines)
+```
+
+Fix: reword the title to quote the bare hex (`deadbeef`) or use a
+Relationship Token, so the line has a single candidate token.
 
 ## Suppressing the editor launch
 

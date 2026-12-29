@@ -104,13 +104,12 @@ version (strict standalone word) broke two things in the wild:
   convention, ADR-0003), and a pre-upgrade scan is required: compare
   the old first-regex hash against the new last-candidate hash for
   every line of `todo.txt` + `done.txt` and report diffs. The runnable
-  scan script lives in the issue body of hash:cc877501 ("Gap found
-  2026-12-27"); a `todo.py check` subcommand is filed as hash:cc877501
-  and not implemented yet. In this repo the scan shows one diff
-  (todo.txt line 32: old `deadbeef` -> new `0909170c`, the correct own
-  hash). Closing by the earlier hash can still reach the line via the
+  scan is `todo.py check` (ADR-0024, hash:cc877501): a read-only audit
+  that flags a line whose old first-match hash differs from its new
+  last-candidate hash as `multi-hash` and prints the old -> new pair on
+  the row. Closing by the earlier hash can still reach the line via the
   title fall-through, so a line with two candidates is best reworded to
-  quote a non-token form (`hash:<hex>`).
+  quote a non-token form (`hash:<hex>` or bare hex).
 
 Rationale: the old first-match regex plus substring lookup let a quoted
 `hash:` literal hijack the line's own hash - `show` of the real issue
