@@ -60,16 +60,62 @@ hash:470dc24a stays open until the TODOs below are done.
       duplicate tokens write once; minted-line close; tokens on the
       archived line survive verbatim; py2 + py3 green.
 
+## TODO: add-time and link write paths
+
+Feedback added 2026-12-30 (codgent session b02e117912cf, while linking two
+freshly filed issues by hand - see the comment on hash:470dc24a).
+
+- [ ] TODO: add an `add --related <hex>` (repeatable) flag that appends
+      `related:<8-hex>` tokens to the new issue's Index line at creation
+      time. This is NOT in the settled design: add-time linking was
+      missed, and it is the common case (an issue is usually linked when
+      it is filed).
+- [ ] TODO: accept the same value forms on the CLI: bare `db2396bc`,
+      `hash:db2396bc`, and `related:db2396bc` all normalize to the bare
+      lowercase 8-hex form; reject/ignore a non-hex value the same way
+      the parser does (lenient grammar, ADR-0023).
+- [ ] TODO: write-time validation for EVERY new write path (add, link,
+      close back-ref): refuse a ghost target (no line resolves), a
+      self-reference, and a duplicate token (same key + target already
+      present). The plan's suppression / self-reference / duplicate rules
+      currently live only in `cmd_close`; the add-time and link paths
+      have no stated rule. hash:ea09115d covers the close-time ghost
+      Note only.
+- [ ] TODO: decide and document whether add-time / link writes are
+      ONE-WAY or BIDIRECTIONAL. ADR-0023 settles "both sides written"
+      for `close` only. Add-time one-way is the safe default (a new
+      issue's author cannot know the target line is still where they
+      think it is); if bidirectional, the same suppression / ambiguous
+      prefix / Note rules as `close` apply.
+- [ ] TODO: note the store has no file lock (codgent serializes its own
+      read-modify-write with `_TODO_LOCK` in tools/issues.py). A second
+      line rewritten by add/link/close can race a concurrent CLI or web
+      UI writer and lose a line - decide whether that is accepted
+      (document it) or a lock is needed.
+- [ ] TODO: tests: add --related writes the token in the right slot
+      (before the own hash: token, not after +project/@context); all
+      three value forms normalize; ghost / self-reference / duplicate
+      refused; one-way vs bidirectional behavior; no token when the flag
+      is omitted; py2 + py3 green.
+
 ## TODO: docs follow-up
 
 - [ ] TODO: verify README examples against the implemented behavior;
       adjust if wording drifts.
+- [ ] TODO: downstream vendored README (codgent tools/vendor/todo/) is a
+      cut-down that DROPS the "Cross-issue references (ADR-0023)" section
+      present upstream at README.md:140. That is why the syntax had to be
+      grepped out of `RELATIONSHIP_TOKEN_RE`. Keep the section in sync
+      when this lands.
 
 ## Deferred (future, not in scope)
 
 - [ ] TODO: `todo.py link` / `unlink` subcommand (append/remove a token
       on an Index line). Deferred: convention is hand-editable, grep
       finds tokens, and the web UI already highlights any key:value.
-      Needs its own arg design and duplicate-token handling.
+      Needs its own arg design and duplicate-token handling. Note: most
+      links appear AFTER both issues exist (an issue filed before its
+      sibling cannot carry a `related:` to it), so `link` is the
+      post-creation path that add-time cannot cover.
 - [ ] TODO: show/list resolving or displaying related/dupe targets and
       derived back-links (deferred; read side is informational only).
